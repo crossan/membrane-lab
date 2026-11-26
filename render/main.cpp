@@ -1,0 +1,88 @@
+// membrane-render: strike a circular FDTD membrane offline and write a WAV.
+//
+//   membrane-render --out drum.wav --radius 0.15 --speed 100 --t60 1.5
+//                   --hf 0.002 --strike 0.4 0 --pickup 0.3 0.2 --seconds 3
+
+#include "membrane/CircularMembrane.h"
+#include "membrane/WavWriter.h"
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+
+void usage() {
+    std::puts(
+        "membrane-render [options]\n"
+        "  --out FILE         output WAV (default membrane.wav)\n"
+        "  --radius M         drum radius in metres (default 0.15)\n"
+        "  --speed M/S        wave speed, higher = tighter, higher pitch (default 100)\n"
+        "  --t60 S            decay time in seconds, 0 = no loss (default 1.5)\n"
+        "  --hf M2/S          high-frequency damping sigma1 (default 0.001)\n"
+        "  --strike X Y       strike position, units of radius (default 0.4 0)\n"
+        "  --width M          strike width in metres (default 0.02)\n"
+        "  --pickup X Y       pickup position, units of radius (default 0.3 0.2)\n"
+        "  --seconds S        length (default 3)\n"
+        "  --rate HZ          sample rate (default 48000)\n"
+        "  --grid-scale G     >= 1, coarser grid for speed (default 1)");
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    membrane::MembraneParams p;
+    p.hfDamping = 0.001;
+    std::string out = "membrane.wav";
+    double sx = 0.4, sy = 0.0, px = 0.3, py = 0.2, width = 0.02, seconds = 3.0;
+
+    for (int a = 1; a < argc; ++a) {
+        auto arg = [&](int ahead = 1) -> const char* {
+            if (a + ahead >= argc) { usage(); std::exit(1); }
+            return argv[a + ahead];
+        };
+        const std::string k = argv[a];
+        if (k == "--out") { out = arg(); a += 1; }
+        else if (k == "--radius") { p.radius = std::atof(arg()); a += 1; }
+        else if (k == "--speed") { p.waveSpeed = std::atof(arg()); a += 1; }
+        else if (k == "--t60") { p.t60 = std::atof(arg()); a += 1; }
+        else if (k == "--hf") { p.hfDamping = std::atof(arg()); a += 1; }
+        else if (k == "--strike") { sx = std::atof(arg(1)); sy = std::atof(arg(2)); a += 2; }
+        else if (k == "--width") { width = std::atof(arg()); a += 1; }
+        else if (k == "--pickup") { px = std::atof(arg(1)); py = std::atof(arg(2)); a += 2; }
+        else if (k == "--seconds") { seconds = std::atof(arg()); a += 1; }
+        else if (k == "--rate") { p.sampleRate = std::atof(arg()); a += 1; }
+        else if (k == "--grid-scale") { p.gridScale = std::atof(arg()); a += 1; }
+        else { usage(); return k == "--help" || k == "-h" ? 0 : 1; }
+    }
+
+    membrane::CircularMembrane<float> drum(p);
+    drum.setPickup(px, py);
+    drum.strike(sx, sy, width);
+
+    const auto frames = static_cast<std::size_t>(seconds * p.sampleRate);
+    std::vector<float> audio(frames);
+
+    const auto t0 = std::chrono::steady_clock::now();
+    for (std::size_t n = 0; n < frames; ++n) audio[n] = drum.step();
+    const auto t1 = std::chrono::steady_clock::now();
+    const double elapsed = std::chrono::duration<double>(t1 - t0).count();
+
+    const double updates = double(drum.gridSize() - 2) * double(drum.gridSize() - 2) * double(frames);
+    std::printf("grid %zu x %zu, %zu points inside the drum, h = %.2f mm, Courant %.4f\n",
+                drum.gridSize(), drum.gridSize(), drum.interiorPoints(), drum.gridSpacing() * 1000.0,
+                drum.courant());
+    std::printf("ideal fundamental %.1f Hz\n", membrane::idealFundamental(p.radius, p.waveSpeed));
+    std::printf("rendered %.2f s of audio in %.3f s (%.1fx real time, %.2f ns per point per sample)\n",
+                seconds, elapsed, seconds / elapsed, elapsed * 1e9 / updates);
+
+    if (!membrane::writeWav24(out, audio, static_cast<int>(p.sampleRate))) {
+        std::fprintf(stderr, "could not write %s\n", out.c_str());
+        return 1;
+    }
+    std::printf("wrote %s\n", out.c_str());
+    return 0;
+}
