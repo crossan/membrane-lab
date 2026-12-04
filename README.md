@@ -69,7 +69,7 @@ at the stability limit, and that the fundamental lands within 2% of theory.
 
 - [x] Drop the mask grid: update only each row's run of interior points (4 grid streams per step down to 3, and the ~21% of points outside the circle are skipped). Bit-identical output, 0.28 → 0.20–0.21 ns per point per sample on 103² and 406² grids.
   - Tried first and rejected: caching the previous step's Laplacian. It cuts loads per point from 11 to 7, but the saved `u1` neighbour loads were L1 hits anyway, and the cache adds a grid read and a grid write (4 streams to 6). It came out ~18% *slower* on a 402² grid. Count streams, not loads.
-- [ ] Measure ns per point per sample on the M4, with and without `-DMEMBRANE_FAST_MATH=ON`
+- [ ] Measure ns per point per sample on the M5 Ultra, with and without `-DMEMBRANE_FAST_MATH=ON`
 - [ ] Try a nonlinear (Hertzian) mallet instead of the velocity bump
 - [ ] Tune `t60` and `hfDamping` against a real tom recording
 - [ ] Add a stiffness term for thicker heads
