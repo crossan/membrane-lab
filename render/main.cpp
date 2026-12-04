@@ -2,6 +2,7 @@
 //
 //   membrane-render --out drum.wav --radius 0.15 --speed 100 --t60 1.5
 //                   --hf 0.002 --strike 0.4 0 --pickup 0.3 0.2 --seconds 3
+//   membrane-render --out hit.wav --mallet 3 --mallet-mass 0.01 --mallet-k 1e8
 
 #include "membrane/CircularMembrane.h"
 #include "membrane/WavWriter.h"
@@ -24,7 +25,13 @@ void usage() {
         "  --t60 S            decay time in seconds, 0 = no loss (default 1.5)\n"
         "  --hf M2/S          high-frequency damping sigma1 (default 0.001)\n"
         "  --strike X Y       strike position, units of radius (default 0.4 0)\n"
-        "  --width M          strike width in metres (default 0.02)\n"
+        "  --width M          strike width, or mallet contact width, in metres\n"
+        "                     (default 0.02, or 0.015 with --mallet)\n"
+        "  --mallet V         hit with a felt mallet at V m/s instead of a velocity bump\n"
+        "  --mallet-mass KG   mallet mass (default 0.01)\n"
+        "  --mallet-k K       felt stiffness, N/m^alpha (default 1e8)\n"
+        "  --mallet-alpha A   felt exponent (default 2.5)\n"
+        "  --density KG/M2    head surface density (default 0.26)\n"
         "  --pickup X Y       pickup position, units of radius (default 0.3 0.2)\n"
         "  --seconds S        length (default 3)\n"
         "  --rate HZ          sample rate (default 48000)\n"
@@ -37,7 +44,9 @@ int main(int argc, char** argv) {
     membrane::MembraneParams p;
     p.hfDamping = 0.001;
     std::string out = "membrane.wav";
-    double sx = 0.4, sy = 0.0, px = 0.3, py = 0.2, width = 0.02, seconds = 3.0;
+    double sx = 0.4, sy = 0.0, px = 0.3, py = 0.2, width = -1.0, seconds = 3.0;
+    double malletSpeed = 0.0; // 0 = velocity bump
+    membrane::MalletParams mallet;
 
     for (int a = 1; a < argc; ++a) {
         auto arg = [&](int ahead = 1) -> const char* {
@@ -53,6 +62,11 @@ int main(int argc, char** argv) {
         else if (k == "--strike") { sx = std::atof(arg(1)); sy = std::atof(arg(2)); a += 2; }
         else if (k == "--width") { width = std::atof(arg()); a += 1; }
         else if (k == "--pickup") { px = std::atof(arg(1)); py = std::atof(arg(2)); a += 2; }
+        else if (k == "--mallet") { malletSpeed = std::atof(arg()); a += 1; }
+        else if (k == "--mallet-mass") { mallet.mass = std::atof(arg()); a += 1; }
+        else if (k == "--mallet-k") { mallet.stiffness = std::atof(arg()); a += 1; }
+        else if (k == "--mallet-alpha") { mallet.exponent = std::atof(arg()); a += 1; }
+        else if (k == "--density") { p.density = std::atof(arg()); a += 1; }
         else if (k == "--seconds") { seconds = std::atof(arg()); a += 1; }
         else if (k == "--rate") { p.sampleRate = std::atof(arg()); a += 1; }
         else if (k == "--grid-scale") { p.gridScale = std::atof(arg()); a += 1; }
@@ -61,7 +75,12 @@ int main(int argc, char** argv) {
 
     membrane::CircularMembrane<float> drum(p);
     drum.setPickup(px, py);
-    drum.strike(sx, sy, width);
+    if (malletSpeed > 0.0) {
+        if (width > 0.0) mallet.width = width;
+        drum.hitMallet(sx, sy, malletSpeed, mallet);
+    } else {
+        drum.strike(sx, sy, width > 0.0 ? width : 0.02);
+    }
 
     const auto frames = static_cast<std::size_t>(seconds * p.sampleRate);
     std::vector<float> audio(frames);

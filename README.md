@@ -35,6 +35,8 @@ ctest --test-dir build --output-on-failure
 ./build/membrane-render --out drum.wav                       # 30 cm head, 3 s
 ./build/membrane-render --out tom.wav --radius 0.12 --speed 140 --t60 0.8 --hf 0.003
 ./build/membrane-render --out big.wav --radius 0.3 --speed 70 --t60 4 --strike 0.7 0.1
+./build/membrane-render --out soft.wav --mallet 0.5                # felt mallet at 0.5 m/s
+./build/membrane-render --out hard.wav --mallet 5                  # same mallet at 5 m/s: brighter
 ./build/membrane-render --help
 ```
 
@@ -60,10 +62,21 @@ equation with two loss terms (Bilbao, *Numerical Sound Synthesis*, ch. 11):
   the fundamental reads about 1% flat at the default size.
 - `strike()` adds a raised-cosine velocity bump; the output is the membrane
   velocity at the pickup point.
+- `hitMallet()` hits it with a felt mallet instead: a mass on a nonlinear
+  (Hertz) spring, `F = K·compression^α`, spread over a small contact patch.
+  The felt stiffens as it compresses, so harder hits are shorter and brighter.
+  The contact force uses Bilbao's energy-conserving form (one scalar Newton
+  solve per sample, no cost per grid point), so a stiff felt cannot make the
+  scheme unstable. A force needs the head's mass, so `MembraneParams` has a
+  `density` (default 0.26 kg/m², about a 0.19 mm Mylar head).
 
 The tests check that the lossless scheme conserves its discrete energy to
 rounding error, that loss only ever removes energy, that float stays stable
 at the stability limit, and that the fundamental lands within 2% of theory.
+With the mallet, they check that membrane + mallet + felt energy is conserved
+(lossless) or only falls (lossy), that on a near-rigid head a linear felt gives
+the textbook contact time π√(M/K) to within one sample, that a 5 m/s hit is
+brighter than a 0.5 m/s one, and that a very hard hit in float stays bounded.
 
 ## Phase 1 to-do
 
@@ -78,7 +91,7 @@ than the current figure for the same speed. Ratios between them still hold.
   - `__restrict` does nothing on macOS: `<sys/cdefs.h>`, pulled in by any standard header, defines it as nothing in C++. So clang adds an overlap check at the start of every row (about 40 instructions).
   - Making restrict actually work (`__restrict__` on function parameters) removed those checks but came out 4–12% *slower*. Knowing the grids can't overlap, clang reuses the previous step's loaded vectors and builds the shifted neighbours with `ext` shuffles. Those shuffles compete for the vector units the loop is already short of, and they chain each step of the loop to the one before. With `-mllvm -enable-load-pre=false` it is 2% faster than now, which is the most this route can give. Getting that from source would mean writing the loop with explicit SIMD types. Not worth it for 2%.
 - [x] Separate loop for `hfDamping = 0`: it skips the `L(u[n-1])` term, which is multiplied by zero there. Bit-identical output. Undamped drums are 34–37% faster (0.16–0.17 ns per point inside the drum, 103² to 675²); damped ones are unchanged (0.25–0.27 ns).
-- [ ] Try a nonlinear (Hertzian) mallet instead of the velocity bump
+- [x] Nonlinear (Hertzian) mallet, `hitMallet()` and `--mallet V`. Defaults: 10 g, K = 1e8 N/m^2.5, α = 2.5, 1.5 cm patch. On the default 30 cm head, 0.5 → 5 m/s moves the spectral centroid of the first 100 ms from about 340 to 740 Hz. Stiffer felt (K ≳ 1e9) is far stiffer than the head under the patch, so the head sets the contact and hit speed barely changes the tone. A 20 g mallet weighs as much as the whole 30 cm head (18 g) and sounds dull. The mallet is dropped once it bounces clear, so it cannot hit twice. No measurable cost per sample.
 - [ ] Tune `t60` and `hfDamping` against a real tom recording
 - [ ] Add a stiffness term for thicker heads
 

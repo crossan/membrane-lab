@@ -105,6 +105,115 @@ void fundamentalMatchesTheory() {
     check(err < 0.02, "fundamental within 2% of theory (relative error)", err);
 }
 
+// Membrane + mallet + felt energy, lossless: conserved to rounding through
+// the whole contact, because the contact force uses the energy-conserving form.
+void malletEnergyIsConserved() {
+    auto p = smallDrum();
+    p.t60 = 0.0;
+    p.hfDamping = 0.0;
+    membrane::CircularMembrane<double> d(p);
+    d.hitMallet(0.3, -0.2, 3.0);
+    d.step();
+    const double e0 = d.totalEnergy();
+    double worst = 0.0;
+    for (int n = 0; n < 20000; ++n) {
+        d.step();
+        worst = std::max(worst, std::fabs(d.totalEnergy() - e0) / e0);
+    }
+    check(worst < 1e-9, "mallet lossless energy drift (relative)", worst);
+    check(!d.malletActive(), "mallet bounces clear and is dropped", d.malletActive() ? 1.0 : 0.0);
+}
+
+// With loss on, total energy may only go down, mallet included.
+void malletLossyEnergyNeverIncreases() {
+    auto p = smallDrum();
+    p.t60 = 0.8;
+    p.hfDamping = 0.005;
+    membrane::CircularMembrane<double> d(p);
+    d.hitMallet(-0.1, 0.5, 4.0);
+    d.step();
+    double prev = d.totalEnergy(), worstRise = 0.0;
+    const double e0 = prev;
+    for (int n = 0; n < 20000; ++n) {
+        d.step();
+        const double e = d.totalEnergy();
+        worstRise = std::max(worstRise, (e - prev) / e0);
+        prev = e;
+    }
+    check(worstRise <= 1e-12, "mallet lossy energy never rises (worst rise)", worstRise);
+}
+
+// A very heavy head is a rigid wall. A linear felt (alpha = 1) is then a mass
+// on a spring for half a period: contact lasts pi sqrt(M / K) and the mallet
+// leaves at the speed it arrived.
+void malletOnRigidWallMatchesTheory() {
+    auto p = smallDrum();
+    p.t60 = 0.0;
+    p.density = 1e7;
+    membrane::CircularMembrane<double> d(p);
+    membrane::MalletParams m;
+    m.exponent = 1.0;
+    m.stiffness = 1e5;
+    const double v = 1.0;
+    d.step();
+    d.hitMallet(0.2, 0.1, v, m);
+    int samples = 0;
+    for (int n = 0; n < 48000 && d.malletActive(); ++n) {
+        d.step();
+        if (d.malletInContact()) ++samples;
+    }
+    const double contact = samples / p.sampleRate;
+    const double theory = 3.141592653589793 * std::sqrt(m.mass / m.stiffness);
+    const double rebound = std::sqrt(2.0 * d.malletEnergy() / m.mass);
+    std::printf("      contact %.4f ms, theory %.4f ms, rebound %.5f m/s\n", contact * 1e3, theory * 1e3, rebound);
+    check(std::fabs(contact - theory) <= 1.0 / p.sampleRate, "rigid-wall contact time within one sample (s)",
+          std::fabs(contact - theory));
+    check(std::fabs(rebound - v) < 1e-3 * v, "rigid-wall rebound speed (relative error)", std::fabs(rebound - v) / v);
+}
+
+// Mean squared slope over mean square: grows with the energy in high partials.
+double brightness(membrane::CircularMembrane<double>& d, int len) {
+    double y0 = d.step(), slope = 0.0, power = 0.0;
+    for (int n = 0; n < len; ++n) {
+        const double y = d.step();
+        slope += (y - y0) * (y - y0);
+        power += y * y;
+        y0 = y;
+    }
+    return slope / power;
+}
+
+// Hertz felt stiffens as it compresses, so a harder hit is a shorter, sharper
+// contact and a brighter sound. That is the point of the mallet.
+void harderHitIsBrighter() {
+    auto p = smallDrum();
+    p.t60 = 1.0;
+    p.hfDamping = 0.001;
+    membrane::CircularMembrane<double> soft(p), hard(p);
+    soft.hitMallet(0.4, 0.0, 0.5);
+    hard.hitMallet(0.4, 0.0, 5.0);
+    const double ratio = brightness(hard, 4800) / brightness(soft, 4800);
+    check(ratio > 1.5, "5 m/s hit brighter than 0.5 m/s (ratio)", ratio);
+}
+
+// Float with a hard, fast hit at the stability limit stays finite and bounded.
+void malletFloatStaysStable() {
+    auto p = smallDrum();
+    p.t60 = 0.0;
+    membrane::CircularMembrane<float> d(p);
+    membrane::MalletParams m;
+    m.stiffness = 1e11;
+    d.hitMallet(0.6, 0.3, 10.0, m);
+    float peak = 0.0f;
+    bool finite = true;
+    for (int n = 0; n < 48000 * 4; ++n) {
+        const float y = d.step();
+        finite = finite && std::isfinite(y);
+        peak = std::max(peak, std::fabs(y));
+    }
+    check(finite && peak < 100.0f, "float hard mallet stays bounded (peak m/s)", peak);
+}
+
 } // namespace
 
 int main() {
@@ -112,6 +221,11 @@ int main() {
     lossyEnergyNeverIncreases();
     floatStaysStable();
     fundamentalMatchesTheory();
+    malletEnergyIsConserved();
+    malletLossyEnergyNeverIncreases();
+    malletOnRigidWallMatchesTheory();
+    harderHitIsBrighter();
+    malletFloatStaysStable();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);
     return failures ? 1 : 0;
 }
