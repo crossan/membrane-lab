@@ -38,6 +38,7 @@ enum ParamId : uint32_t {
     kHitSpeed = 10,
     kGain = 11,
     kGridBudget = 12,
+    kPickupSpread = 13,
     kParamCount
 };
 
@@ -62,13 +63,16 @@ inline constexpr ParamSpec kParams[kParamCount] = {
     {kStiffness, "Stiffness", "Head", 0.0, 2.0, 0.0, Applies::Live},       // kappa, m^2/s
     {kStrike, "Strike Position", "Mallet", 0.0, 0.95, 0.4, Applies::NextHit}, // fraction of radius from centre
     {kPickup, "Pickup Position", "Pickup", 0.0, 0.95, 0.3, Applies::Live},    // fraction of radius from centre
-    {kPickupAngle, "Pickup Angle", "Pickup", 0.0, 180.0, 35.0, Applies::Live}, // degrees from the strike line
+    // The default centres the pair across the drum from the strike line: balanced left and right.
+    {kPickupAngle, "Pickup Angle", "Pickup", 0.0, 180.0, 90.0, Applies::Live}, // degrees from the strike line
     {kHardness, "Mallet Hardness", "Mallet", 6.0, 10.0, 8.0, Applies::NextHit}, // log10 K
     {kMalletMass, "Mallet Mass", "Mallet", 2.0, 50.0, 10.0, Applies::NextHit},  // g
     {kHitSpeed, "Hit Speed", "Mallet", 0.5, 10.0, 4.0, Applies::NextHit},       // m/s at full velocity
     {kGain, "Output Gain", "Output", -36.0, 24.0, 0.0, Applies::Live},          // dB
     // Thousands of grid points at 48 kHz without stiffness; see effectivePointCap().
     {kGridBudget, "Grid Budget", "Quality", 2.0, 60.0, 20.0, Applies::Live},
+    // Left and right pickups sit this far apart, either side of Pickup Angle.
+    {kPickupSpread, "Pickup Spread", "Pickup", 0.0, 180.0, 60.0, Applies::Live}, // degrees; 0 = mono
 };
 
 class DrumEngine {
@@ -112,7 +116,8 @@ public:
         switch (id) {
         case kDecay: live().setT60(value); break;
         case kPickup:
-        case kPickupAngle: applyPickup(); break;
+        case kPickupAngle:
+        case kPickupSpread: applyPickup(); break;
         case kSize:
         case kTension:
         case kHfDamping:
@@ -141,7 +146,7 @@ public:
         asleep_ = true;
     }
 
-    // Audio thread. Mono drum, written to both channels.
+    // Audio thread. Left and right from two pickups on the head.
     void render(float* left, float* right, uint32_t frames) {
         if (active() && gridPending_ && !live().malletActive()) updateGrid(false);
         if (!active() || asleep_) {
@@ -153,9 +158,11 @@ public:
         const float gain = static_cast<float>(kOutputScale * std::pow(10.0, values_[kGain] / 20.0));
         float peak = 0.0f;
         for (uint32_t n = 0; n < frames; ++n) {
-            const float y = drum.step() * gain;
-            left[n] = right[n] = y;
-            peak = std::max(peak, std::fabs(y));
+            const float l = drum.step() * gain;
+            const float r = drum.velocityAt(right_) * gain;
+            left[n] = l;
+            right[n] = r;
+            peak = std::max(peak, std::max(std::fabs(l), std::fabs(r)));
         }
         // Once the mallet has gone and the head is below -120 dBFS for a
         // quarter of a second, stop computing until the next hit.
@@ -198,7 +205,7 @@ public:
     bool gridPending() const { return gridPending_; }
 
     // Membrane velocity in m/s to output. A default hit at full velocity
-    // peaks near -6 dBFS with Output Gain at 0 dB.
+    // peaks near -7 dBFS with Output Gain at 0 dB.
     static constexpr double kOutputScale = 0.35;
 
     // Grid points allowed for a Grid Budget of `thousands`. The budget is a
@@ -242,15 +249,23 @@ private:
         gridPending_ = false;
     }
 
+    // Left and right pickups at the same distance from the centre, spread
+    // either side of Pickup Angle. Centring them on the strike line instead
+    // would give mono: a hit on that line moves the head symmetrically about it.
     void applyPickup() {
-        const double r = values_[kPickup], a = values_[kPickupAngle] * 3.141592653589793 / 180.0;
-        live().setPickup(r * std::cos(a), r * std::sin(a));
+        constexpr double deg = 3.141592653589793 / 180.0;
+        const double r = values_[kPickup];
+        const double half = 0.5 * values_[kPickupSpread];
+        const double aL = (values_[kPickupAngle] - half) * deg, aR = (values_[kPickupAngle] + half) * deg;
+        live().setPickup(r * std::cos(aL), r * std::sin(aL));
+        right_ = live().pickupAt(r * std::cos(aR), r * std::sin(aR));
     }
 
     double values_[kParamCount] = {};
     double sampleRate_ = 48000.0;
     std::unique_ptr<CircularMembrane<float>> heads_[2]; // the live one and a spare for grid changes
     int live_ = 0;
+    CircularMembrane<float>::Pickup right_; // on the live head; the left one is the head's own
     bool gridPending_ = false;
     bool asleep_ = true;
     double quietSamples_ = 0;

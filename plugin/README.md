@@ -29,7 +29,8 @@ downloads.
 | Stiffness | 0–2 m²/s (κ) | 0 | at once |
 | Strike Position | 0–95% of the radius | 40% | next hit |
 | Pickup Position | 0–95% of the radius | 30% | at once |
-| Pickup Angle | 0–180° from the strike line | 35° | at once |
+| Pickup Angle | 0–180° from the strike line | 90° | at once |
+| Pickup Spread | 0–180° between left and right | 60° | at once |
 | Mallet Hardness | K = 10⁶–10¹⁰ N/m^2.5 | 10⁸ | next hit |
 | Mallet Mass | 2–50 g | 10 g | next hit |
 | Hit Speed | 0.5–10 m/s at full velocity | 4 m/s | next hit |
@@ -53,7 +54,15 @@ depend on the host.
 
 "Next hit" parameters are the mallet's: they are read at each note and leave a
 ringing head alone. Velocity scales the mallet speed. A full-velocity hit with
-the defaults peaks near −6 dBFS.
+the defaults peaks near −7 dBFS.
+
+**Stereo** comes from two pickups at the same distance from the centre, Pickup
+Spread apart and centred on Pickup Angle. Spread 0 is exact mono. The mallet
+hits on the strike line, so the head moves symmetrically about it, and pickups
+mirrored about that line hear the same thing: centring the pair on it (angle
+0° or 180°) gives mono at any spread. The default, 90° with a 60° spread, puts
+the pair across the drum from the strike line: left and right within 1 dB,
+correlation about 0.4.
 
 **Grid Budget** caps the CPU, not just the grid. It counts points at 48 kHz.
 At higher sample rates it allows proportionally fewer, and with stiffness
@@ -73,7 +82,7 @@ the M5 Ultra, one performance core:
 - `src/DrumEngine.h`: the drum, with no CLAP in it: parameter table, mapping to
   membrane and mallet, grid budget, sleep. Tested by `tests/test_engine.cpp`.
 - `src/MembranePlugin.*`: the CLAP layer, built on clap-helpers. It has one
-  note input (CLAP and MIDI notes), one stereo output carrying the mono drum,
+  note input (CLAP and MIDI notes), one stereo output from two pickups on the head,
   zero latency, and saved state as (id, value) pairs so parameters can be
   added later. Events are applied at their exact sample. Note choke silences
   the head.
@@ -104,5 +113,5 @@ clap-validator validate ~/Library/Audio/Plug-Ins/CLAP/Membrane.clap
 
 ## Not yet
 
-- Loading it in Bitwig.
-- Per-voice modulation, note-pitch tracking, a GUI.
+- Note-pitch tracking, and the rest of the Phase 3 plan in the top-level README.
+- A GUI.

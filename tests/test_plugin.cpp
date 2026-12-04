@@ -168,7 +168,7 @@ int main() {
         if (std::strcmp(info.name, "Decay") == 0) decayId = info.id;
         if (std::strcmp(info.name, "Size") == 0) sizeId = info.id;
     }
-    check(nParams == 13 && infoOk, "13 parameters, info, defaults, text round trip", nParams);
+    check(nParams == 14 && infoOk, "14 parameters, info, defaults, text round trip", nParams);
 
     // Process: silence, then a hit placed at frame 100 of a block.
     check(plugin->activate(plugin, 48000.0, 1, 512) && plugin->start_processing(plugin), "activate and start processing", 1);
@@ -191,7 +191,13 @@ int main() {
     }
     check(before == 0.0 && after > 0.0 && status == CLAP_PROCESS_CONTINUE && runner.out.constant_mask == 0,
           "sample-accurate note: silent before frame 100", before);
-    check(runner.left == runner.right, "both channels carry the drum", 1);
+    double rightBefore = 0, rightAfter = 0;
+    for (int n = 0; n < 512; ++n) {
+        double& m = n < 100 ? rightBefore : rightAfter;
+        m = std::max(m, double(std::fabs(runner.right[n])));
+    }
+    check(rightBefore == 0.0 && rightAfter > 0.0 && runner.left != runner.right,
+          "right channel: its own pickup, from the same frame", rightAfter);
 
     // Automation mid-block, then read back on the "main thread".
     EventList automation;

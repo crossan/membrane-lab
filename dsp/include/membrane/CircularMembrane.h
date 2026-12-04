@@ -342,18 +342,40 @@ public:
         s.active = true;
     }
 
-    // Pickup position in units of the radius (-1..1).
-    void setPickup(double x, double y) {
+    // A place to listen on the head: grid indices and bilinear weights. Valid
+    // for this grid (and after retune(), which keeps it), not after configure().
+    struct Pickup {
+        std::size_t i = 0, j = 0;
+        T fx{}, fy{};
+    };
+
+    // Pickup at x, y in units of the radius (-1..1).
+    Pickup pickupAt(double x, double y) const {
         const double centre = 0.5 * static_cast<double>(n_ - 1);
         const double gx = centre + x * params_.radius / h_;
         const double gy = centre + y * params_.radius / h_;
         const double maxIdx = static_cast<double>(n_ - 2);
         const double cx = std::clamp(gx, 0.0, maxIdx);
         const double cy = std::clamp(gy, 0.0, maxIdx);
-        pi_ = static_cast<std::size_t>(cx);
-        pj_ = static_cast<std::size_t>(cy);
-        fx_ = static_cast<T>(cx - static_cast<double>(pi_));
-        fy_ = static_cast<T>(cy - static_cast<double>(pj_));
+        Pickup p;
+        p.i = static_cast<std::size_t>(cx);
+        p.j = static_cast<std::size_t>(cy);
+        p.fx = static_cast<T>(cx - static_cast<double>(p.i));
+        p.fy = static_cast<T>(cy - static_cast<double>(p.j));
+        return p;
+    }
+
+    // The pickup step() reads, in units of the radius (-1..1).
+    void setPickup(double x, double y) { pickup_ = pickupAt(x, y); }
+
+    // Membrane velocity in m/s at another pickup, for the step just taken.
+    T velocityAt(const Pickup& p) const {
+        const std::size_t n = n_;
+        const std::size_t c = p.i + n * p.j;
+        auto vel = [&](std::size_t idx) { return u_[idx] - u1_[idx]; };
+        const T a = vel(c) * (T(1) - p.fx) + vel(c + 1) * p.fx;
+        const T b = vel(c + n) * (T(1) - p.fx) + vel(c + n + 1) * p.fx;
+        return (a * (T(1) - p.fy) + b * p.fy) * static_cast<T>(params_.sampleRate);
     }
 
     // Advance one sample. Returns the membrane velocity at the pickup, in m/s.
@@ -613,14 +635,7 @@ private:
         }
     }
 
-    T pickupVelocity() const {
-        const std::size_t n = n_;
-        const std::size_t c = pi_ + n * pj_;
-        auto vel = [&](std::size_t idx) { return u_[idx] - u1_[idx]; };
-        const T a = vel(c) * (T(1) - fx_) + vel(c + 1) * fx_;
-        const T b = vel(c + n) * (T(1) - fx_) + vel(c + n + 1) * fx_;
-        return (a * (T(1) - fy_) + b * fy_) * static_cast<T>(params_.sampleRate);
-    }
+    T pickupVelocity() const { return velocityAt(pickup_); }
 
     MembraneParams params_;
     double k_ = 0, h_ = 0;
@@ -632,8 +647,7 @@ private:
     std::vector<T> lapU_;                         // L(u[n]), only with stiffness
     std::vector<std::size_t> lapBegin_, lapEnd_;  // where L(u) can be non-zero
     MalletState mallet_;
-    std::size_t pi_ = 0, pj_ = 0;
-    T fx_{}, fy_{};
+    Pickup pickup_;
 };
 
 } // namespace membrane

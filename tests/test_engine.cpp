@@ -35,7 +35,8 @@ double peakOfHit(DrumEngine& e, double velocity, double seconds = 0.5) {
     double peak = 0.0;
     for (int b = 0; b < seconds * 48000 / 512; ++b) {
         e.render(l.data(), r.data(), 512);
-        for (float y : l) peak = std::max(peak, double(std::fabs(y)));
+        for (std::size_t i = 0; i < l.size(); ++i)
+            peak = std::max(peak, double(std::max(std::fabs(l[i]), std::fabs(r[i]))));
     }
     return peak;
 }
@@ -46,7 +47,7 @@ void defaultHitLevel() {
     e.activate(48000.0);
     const double peak = peakOfHit(e, 1.0);
     const double db = 20.0 * std::log10(peak);
-    check(db > -9.0 && db < -3.0, "default full-velocity hit peaks near -6 dBFS (dB)", db);
+    check(db > -9.0 && db < -3.0, "default full-velocity hit peaks near -7 dBFS, both channels (dB)", db);
 }
 
 // Everything the audio thread does, after activate(), stays off the heap:
@@ -265,6 +266,69 @@ void sweepWhileRinging() {
     check(same, "back at the defaults: exactly the default grid", same ? 1.0 : 0.0);
 }
 
+std::pair<std::vector<float>, std::vector<float>> renderStereo(DrumEngine& e, double seconds) {
+    std::vector<float> l(static_cast<std::size_t>(seconds * 48000.0)), r(l.size());
+    for (std::size_t at = 0; at < l.size(); at += 256) {
+        const auto n = static_cast<uint32_t>(std::min<std::size_t>(256, l.size() - at));
+        e.render(l.data() + at, r.data() + at, n);
+    }
+    return {l, r};
+}
+
+double maxDiff(const std::vector<float>& a, const std::vector<float>& b) {
+    double d = 0.0;
+    for (std::size_t i = 0; i < a.size(); ++i) d = std::max(d, double(std::fabs(a[i] - b[i])));
+    return d;
+}
+
+double peakOf(const std::vector<float>& x) {
+    double p = 0.0;
+    for (float v : x) p = std::max(p, double(std::fabs(v)));
+    return p;
+}
+
+// Two pickups: Spread 0 is exact mono; the default spread gives two different
+// signals at similar levels; pickups mirrored about the strike line hear the
+// same thing (the hit is symmetric about it); and the right pickup follows
+// the head through a grid change.
+void stereoPickups() {
+    {
+        DrumEngine e;
+        e.activate(48000.0);
+        e.setParam(membrane::kPickupSpread, 0.0);
+        e.noteOn(1.0);
+        auto [l, r] = renderStereo(e, 0.3);
+        check(maxDiff(l, r) == 0.0, "Pickup Spread 0: left and right identical (max difference)", maxDiff(l, r));
+        e.setParam(membrane::kSize, 22.0); // new grid while ringing
+        auto [l2, r2] = renderStereo(e, 0.2);
+        check(maxDiff(l2, r2) == 0.0, "right pickup follows a grid change (max difference)", maxDiff(l2, r2));
+    }
+    {
+        DrumEngine e;
+        e.activate(48000.0);
+        e.noteOn(1.0);
+        auto [l, r] = renderStereo(e, 0.5);
+        double ll = 0, rr = 0, lr = 0;
+        for (std::size_t i = 0; i < l.size(); ++i) { ll += double(l[i]) * l[i]; rr += double(r[i]) * r[i]; lr += double(l[i]) * r[i]; }
+        const double corr = lr / std::sqrt(ll * rr);
+        const double levelDb = 10.0 * std::log10(ll / rr);
+        check(corr < 0.9, "default spread: left and right differ (correlation)", corr);
+        check(std::fabs(levelDb) < 6.0, "default spread: similar levels (L/R dB)", levelDb);
+        check(20.0 * std::log10(std::max(peakOf(l), peakOf(r))) < -1.0, "default spread: peak below -1 dBFS (dB)",
+              20.0 * std::log10(std::max(peakOf(l), peakOf(r))));
+    }
+    {
+        DrumEngine e;
+        e.activate(48000.0);
+        e.setParam(membrane::kPickupAngle, 0.0); // centred on the strike line
+        e.setParam(membrane::kPickupSpread, 70.0);
+        e.noteOn(1.0);
+        auto [l, r] = renderStereo(e, 0.3);
+        const double rel = maxDiff(l, r) / peakOf(l);
+        check(rel < 1e-3, "pickups mirrored about the strike line hear the same (relative difference)", rel);
+    }
+}
+
 // A hit decays, the engine notices silence and stops computing.
 void fallsAsleepAfterDecay() {
     DrumEngine e;
@@ -278,7 +342,7 @@ void fallsAsleepAfterDecay() {
         ++blocks;
     }
     const double seconds = blocks * 512 / 48000.0;
-    // -120 dB at 60 dB per t60, from about -6 dBFS: about 1 s, plus the 0.25 s wait.
+    // -120 dB at 60 dB per t60, from about -7 dBFS: about 1 s, plus the 0.25 s wait.
     check(e.asleep() && seconds < 2.5, "sleeps after the hit dies away (s)", seconds);
 }
 
@@ -316,6 +380,7 @@ int main() {
     malletSettingsLeaveTheRingAlone();
     gridChangeAndTheMallet();
     sweepWhileRinging();
+    stereoPickups();
     fallsAsleepAfterDecay();
     anySampleRate();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);

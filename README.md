@@ -105,13 +105,48 @@ than the current figure for the same speed. Ratios between them still hold.
   - Making restrict actually work (`__restrict__` on function parameters) removed those checks but came out 4–12% *slower*. Knowing the grids can't overlap, clang reuses the previous step's loaded vectors and builds the shifted neighbours with `ext` shuffles. Those shuffles compete for the vector units the loop is already short of, and they chain each step of the loop to the one before. With `-mllvm -enable-load-pre=false` it is 2% faster than now, which is the most this route can give. Getting that from source would mean writing the loop with explicit SIMD types. Not worth it for 2%.
 - [x] Separate loop for `hfDamping = 0`: it skips the `L(u[n-1])` term, which is multiplied by zero there. Bit-identical output. Undamped drums are 34–37% faster (0.16–0.17 ns per point inside the drum, 103² to 675²); damped ones are unchanged (0.25–0.27 ns).
 - [x] Nonlinear (Hertzian) mallet, `hitMallet()` and `--mallet V`. Defaults: 10 g, K = 1e8 N/m^2.5, α = 2.5, 1.5 cm patch. On the default 30 cm head, 0.5 → 5 m/s moves the spectral centroid of the first 100 ms from about 340 to 740 Hz. Stiffer felt (K ≳ 1e9) is far stiffer than the head under the patch, so the head sets the contact and hit speed barely changes the tone. A 20 g mallet weighs as much as the whole 30 cm head (18 g) and sounds dull. The mallet is dropped once it bounces clear, so it cannot hit twice. No measurable cost per sample.
-- [ ] Tune `t60` and `hfDamping` against a real tom recording
+- Dropped: tuning `t60` and `hfDamping` against a real tom recording. The aim is an instrument to explore, not a copy of a particular drum.
 - [x] Bending stiffness for thicker heads, `bendingStiffness` and `--stiffness K`. Clamped for bending at the rim; stability is `h² ≥ a + √(a² + 16κ²k²)` with `a = c²k² + 4σ₁k`, checked tight (blows up just below it). With κ = 1 at 192 kHz, the (0,1) and (0,2) modes are 3.0% and 3.4% below clamped theory, and the error shrinks with a finer grid. The (0,2)/(0,1) stretch is within 0.4% of theory. Cost per point roughly doubles (a second Laplacian pass), but stiffness also coarsens the grid. On a 0.6 m head: κ = 0.11 takes 1.2× as long as κ = 0, and κ = 0.28 takes 0.6× as long. Non-stiff drums are bit-identical and no slower.
 
 ## Phase 2 to-do
 
 - [x] `Membrane.clap`: one drum per instance, mallet hit on note-on, 13 parameters, saved state, zero latency, nothing allocated on the audio thread, sleeps when silent. Tested with a minimal CLAP host in `tests/`.
 - [x] Run clap-validator on it: 34 passed, 9 skipped, 1 failed (inf at 1234.57 Hz, from a grid finer than the stability limit). Fixed in the core; the rerun gives 35 passed, 0 failed, 9 skipped
-- [ ] Load it in Bitwig and check the DSP meter against the CPU table in `plugin/README.md`
+- [x] Load it in Bitwig and check the DSP meter: a 30 cm head with Grid Budget 60k takes 4.46 ms of the 10.67 ms block deadline (512 samples at 48 kHz), 42%. At the default Tension that head needs only about 32k points, so this matches the CPU table.
 - [x] Sweep Size and Tension while the drum rings. Same cells across: the head is retuned in place (`retune`). New grid: a second, reserved membrane is built and takes over the vibration (`resampleFrom`, bilinear in units of the radius). The ring bends by the ideal ratio (15 → 20 cm gives 0.751, 100 → 150 m/s gives 1.495). Kept on the audio thread: a rebuild costs 15–20 µs (2–7 time steps) and allocates nothing, and doing it at the exact sample keeps it deterministic. Mallet settings no longer restart the head
-- [ ] Note pitch → tension, and per-voice modulation
+- Moved to Phase 3: note pitch → tension, for one voice. Per-voice modulation is dropped: one head per instance, like a real drum.
+
+## Phase 3: a drum as objects and connections
+
+The mallet already works the way everything else in this phase will. The
+membrane takes its step without the mallet. One contact force is then solved
+so that the energy of head, mallet and felt balances exactly, and applied to
+both sides. Phase 3 makes that general:
+
+- **Objects** have their own motion: the membrane, lumped masses (mallet,
+  marble, actuator cone), strings, an air cavity, and modal bodies (banks of
+  resonators).
+- **Connections** pass force between two objects: one-sided contacts (Hertz
+  springs, which can collide and come apart), linear springs (which can be
+  preloaded), friction (a bow), and uniform pressure (a cavity).
+- **The rule:** every connection either conserves energy or only removes it.
+  No combination of objects can then blow up, and the energy tests extend to
+  whole scenes: lossless means conserved, lossy means never rising.
+
+The membrane stays the expensive part; each contact costs little per sample.
+The plugin offers fixed slots rather than free patching: an exciter (mallet,
+bow or actuator), objects on the head, and a body. Free patching can wait for
+a GUI.
+
+- [x] Stereo: two pickups, Pickup Spread apart and centred on Pickup Angle (parameter 14). Spread 0 is exact mono. Pickups mirrored about the strike line hear the same thing (within 6e-5), because the hit is symmetric about it. The default angle is now 90° with a 60° spread: left and right within 0.8 dB, correlation 0.42, peak −6.8 dBFS. Reading the second pickup costs one bilinear read per sample.
+- [ ] Refactor the mallet into objects and connections, with bit-identical output
+- [ ] Stretch (tension modulation): tension rises with how far the head is stretched, so hard hits start sharp and glide down. From none up to about what a Mylar head gives. Tension is one number for the whole head, so the energy-conserving form needs only a scalar solve per sample. The grid must be stable for the highest tension a hit can reach.
+- [ ] Note pitch → tension, single voice: a note retunes the ringing head (a legato note bends the previous ring), with a glide time. Pitch bend and MPE pitch work the same way.
+- [ ] Air cavity: the air under the head acts as a spring on its average displacement, which raises the lowest mode as in a kettledrum. Then a port, for a boom like a kick drum.
+- [ ] Marble on the head: gravity and a Hertz contact. The slope of the head under it pushes it sideways, so it wanders and can fall off the rim. A moving contact needs a smooth way of spreading force over nearby grid points.
+- [ ] Voice-coil actuator: a cone mass on a preloaded spring, driven by sidechain audio and touching the head through a contact. With little preload it leaves the head and slaps back; with more it stays on and drives the head. Needs a sidechain audio input.
+- [ ] Bow: friction that depends on the bow's speed relative to the head under it, solved per sample like the mallet. Pressure and speed suit MPE pressure.
+- [ ] Strings as objects; a marble on a string touching the head (buzz, like snares or a sitar's buzzing bridge)
+- [ ] Modal shell, driven by the force at the rim
+- [ ] A second (resonant) head, coupled through the cavity
+- [ ] GUI, once the modules have settled

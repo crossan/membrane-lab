@@ -70,7 +70,8 @@ const char* unitOf(uint32_t id) {
     case kDecay: return "s";
     case kHfDamping: return "e-3 m2/s";
     case kStiffness: return "m2/s";
-    case kPickupAngle: return "deg";
+    case kPickupAngle:
+    case kPickupSpread: return "deg";
     case kMalletMass: return "g";
     case kHitSpeed: return "m/s";
     case kGain: return "dB";
@@ -245,6 +246,7 @@ bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, 
         std::snprintf(display, size, "%.0f%%", value * 100.0);
         break;
     case kPickupAngle:
+    case kPickupSpread:
     case kGridBudget:
         std::snprintf(display, size, "%.0f %s", value, unitOf(id));
         break;
