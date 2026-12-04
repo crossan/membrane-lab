@@ -4,6 +4,13 @@
 // tested on its own. One membrane per instance, like a real drum: every note
 // hits the same head, and a hit while it rings adds to the ringing.
 //
+// Every head parameter applies while the head rings. When the grid can stay
+// (the same cells across the diameter) the head is retuned in place; when it
+// cannot, a second, already-reserved membrane is built and takes over the
+// vibration (CircularMembrane::resampleFrom). Building costs a few time steps
+// and allocates nothing, so it happens right on the audio thread, at the
+// sample the parameter changes: the same settings always give the same grid.
+//
 // Threads: activate() allocates and belongs on the main thread. Everything
 // else is for the audio thread and never allocates.
 
@@ -45,13 +52,14 @@ struct ParamSpec {
 };
 
 // Ranges are kept to drums that fit one core at 48 kHz; kGridBudget caps the
-// grid for the rest (see DrumEngine::membraneParams).
+// grid for the rest (see DrumEngine::wantedCells). Live: applies at once, even
+// while the head rings. NextHit: the mallet's settings, read at each hit.
 inline constexpr ParamSpec kParams[kParamCount] = {
-    {kSize, "Size", "Head", 5.0, 30.0, 15.0, Applies::NextHit},            // radius, cm
-    {kTension, "Tension", "Head", 50.0, 300.0, 100.0, Applies::NextHit},   // wave speed, m/s
+    {kSize, "Size", "Head", 5.0, 30.0, 15.0, Applies::Live},               // radius, cm
+    {kTension, "Tension", "Head", 50.0, 300.0, 100.0, Applies::Live},      // wave speed, m/s
     {kDecay, "Decay", "Head", 0.05, 10.0, 1.5, Applies::Live},             // t60, s
-    {kHfDamping, "HF Damping", "Head", 0.0, 10.0, 1.0, Applies::NextHit},  // sigma1, 1e-3 m^2/s
-    {kStiffness, "Stiffness", "Head", 0.0, 2.0, 0.0, Applies::NextHit},    // kappa, m^2/s
+    {kHfDamping, "HF Damping", "Head", 0.0, 10.0, 1.0, Applies::Live},     // sigma1, 1e-3 m^2/s
+    {kStiffness, "Stiffness", "Head", 0.0, 2.0, 0.0, Applies::Live},       // kappa, m^2/s
     {kStrike, "Strike Position", "Mallet", 0.0, 0.95, 0.4, Applies::NextHit}, // fraction of radius from centre
     {kPickup, "Pickup Position", "Pickup", 0.0, 0.95, 0.3, Applies::Live},    // fraction of radius from centre
     {kPickupAngle, "Pickup Angle", "Pickup", 0.0, 180.0, 35.0, Applies::Live}, // degrees from the strike line
@@ -60,7 +68,7 @@ inline constexpr ParamSpec kParams[kParamCount] = {
     {kHitSpeed, "Hit Speed", "Mallet", 0.5, 10.0, 4.0, Applies::NextHit},       // m/s at full velocity
     {kGain, "Output Gain", "Output", -36.0, 24.0, 0.0, Applies::Live},          // dB
     // Thousands of grid points at 48 kHz without stiffness; see effectivePointCap().
-    {kGridBudget, "Grid Budget", "Quality", 2.0, 60.0, 20.0, Applies::NextHit},
+    {kGridBudget, "Grid Budget", "Quality", 2.0, 60.0, 20.0, Applies::Live},
 };
 
 class DrumEngine {
@@ -69,74 +77,92 @@ public:
         for (const auto& s : kParams) values_[s.id] = s.def;
     }
 
-    // Main thread. Builds the membrane and reserves for the largest grid the
+    // Main thread. Builds both membranes, reserved for the largest grid the
     // Grid Budget range allows, so the audio thread never allocates.
     void activate(double sampleRate) {
         sampleRate_ = sampleRate;
-        drum_ = std::make_unique<CircularMembrane<float>>(membraneParams());
-        drum_->reserve(cellsCap(effectivePointCap(kParams[kGridBudget].max, false)) + 3);
-        rebuild();
+        const MembraneParams p = headParams();
+        const std::size_t maxSide = cellsCap(effectivePointCap(kParams[kGridBudget].max, false)) + 3;
+        for (auto& head : heads_) {
+            head = std::make_unique<CircularMembrane<float>>(p);
+            head->reserve(maxSide);
+        }
+        live_ = 0;
+        heads_[live_]->configure(p, wantedCells(p));
+        applyPickup();
+        gridPending_ = false;
+        asleep_ = true;
     }
 
-    void deactivate() { drum_.reset(); }
-    bool active() const { return drum_ != nullptr; }
+    void deactivate() {
+        for (auto& head : heads_) head.reset();
+        gridPending_ = false;
+    }
+    bool active() const { return heads_[0] != nullptr; }
 
     double param(uint32_t id) const { return id < kParamCount ? values_[id] : 0.0; }
 
-    // Audio thread. Live parameters apply at once; the rest at the next hit.
+    // Audio thread. Mallet settings wait for the next hit; the rest apply now.
     void setParam(uint32_t id, double value) {
         if (id >= kParamCount) return;
         value = std::clamp(value, kParams[id].min, kParams[id].max);
         if (values_[id] == value) return;
         values_[id] = value;
-        if (kParams[id].applies == Applies::NextHit) {
-            dirty_ = true;
-            return;
+        if (kParams[id].applies == Applies::NextHit || !active()) return;
+        switch (id) {
+        case kDecay: live().setT60(value); break;
+        case kPickup:
+        case kPickupAngle: applyPickup(); break;
+        case kSize:
+        case kTension:
+        case kHfDamping:
+        case kStiffness:
+        case kGridBudget: updateGrid(false); break;
+        default: break; // Output Gain is read as each block renders
         }
-        if (!drum_) return;
-        if (id == kDecay) drum_->setT60(value);
-        if (id == kPickup || id == kPickupAngle) applyPickup();
     }
 
     // Audio thread. velocity in 0..1.
     void noteOn(double velocity) {
-        if (!drum_) return;
-        if (dirty_) rebuild(); // a changed head starts from rest
+        if (!active()) return;
+        if (gridPending_) updateGrid(true); // the new hit replaces the old mallet anyway
         MalletParams m;
         m.stiffness = std::pow(10.0, values_[kHardness]);
         m.mass = values_[kMalletMass] * 1e-3;
         const double speed = values_[kHitSpeed] * std::max(velocity, 0.02);
-        drum_->hitMallet(values_[kStrike], 0.0, speed, m);
+        live().hitMallet(values_[kStrike], 0.0, speed, m);
         quietSamples_ = 0;
         asleep_ = false;
     }
 
     // Audio thread. Silence the head at once (a choke group, or a stop).
     void choke() {
-        if (drum_) drum_->reset();
+        if (active()) live().reset();
         asleep_ = true;
     }
 
     // Audio thread. Mono drum, written to both channels.
     void render(float* left, float* right, uint32_t frames) {
-        if (!drum_ || asleep_) {
+        if (active() && gridPending_ && !live().malletActive()) updateGrid(false);
+        if (!active() || asleep_) {
             std::fill(left, left + frames, 0.0f);
             std::fill(right, right + frames, 0.0f);
             return;
         }
+        CircularMembrane<float>& drum = live();
         const float gain = static_cast<float>(kOutputScale * std::pow(10.0, values_[kGain] / 20.0));
         float peak = 0.0f;
         for (uint32_t n = 0; n < frames; ++n) {
-            const float y = drum_->step() * gain;
+            const float y = drum.step() * gain;
             left[n] = right[n] = y;
             peak = std::max(peak, std::fabs(y));
         }
         // Once the mallet has gone and the head is below -120 dBFS for a
         // quarter of a second, stop computing until the next hit.
-        if (!drum_->malletActive() && peak < 1e-6f) {
+        if (!drum.malletActive() && peak < 1e-6f) {
             quietSamples_ += frames;
             if (quietSamples_ > 0.25 * sampleRate_) {
-                drum_->reset();
+                drum.reset();
                 asleep_ = true;
             }
         } else {
@@ -146,9 +172,9 @@ public:
 
     bool asleep() const { return asleep_; }
 
-    // The membrane parameters the current settings ask for, with the grid made
-    // coarser (gridScale > 1) when it would exceed effectivePointCap().
-    MembraneParams membraneParams() const {
+    // The head the current settings describe (gridScale 1: the grid is chosen
+    // by wantedCells()).
+    MembraneParams headParams() const {
         MembraneParams p;
         p.radius = values_[kSize] * 1e-2;
         p.waveSpeed = values_[kTension];
@@ -156,16 +182,20 @@ public:
         p.hfDamping = values_[kHfDamping] * 1e-3;
         p.bendingStiffness = values_[kStiffness];
         p.sampleRate = sampleRate_;
-        const int cap = static_cast<int>(cellsCap(effectivePointCap(values_[kGridBudget], p.bendingStiffness > 0)));
-        const int cells = CircularMembrane<float>::cellsFor(p);
-        if (cells > cap) {
-            p.gridScale = static_cast<double>(cells) / cap;
-            while (CircularMembrane<float>::cellsFor(p) > cap) p.gridScale *= 1.001;
-        }
         return p;
     }
 
-    const CircularMembrane<float>* membrane() const { return drum_.get(); }
+    // Cells across the diameter for p: as fine as the stability limit allows,
+    // but no more than effectivePointCap() points.
+    int wantedCells(const MembraneParams& p) const {
+        const int cap = static_cast<int>(cellsCap(effectivePointCap(values_[kGridBudget], p.bendingStiffness > 0)));
+        return std::max(1, std::min(CircularMembrane<float>::cellsFor(p), cap));
+    }
+
+    // The membrane that is sounding.
+    const CircularMembrane<float>* membrane() const { return heads_[live_].get(); }
+    // A grid change waits for the mallet to leave the head; true until then.
+    bool gridPending() const { return gridPending_; }
 
     // Membrane velocity in m/s to output. A default hit at full velocity
     // peaks near -6 dBFS with Output Gain at 0 dB.
@@ -186,21 +216,42 @@ private:
         return static_cast<std::size_t>(std::floor(std::sqrt(4.0 * points / 3.141592653589793)));
     }
 
-    void rebuild() {
-        drum_->configure(membraneParams());
+    CircularMembrane<float>& live() { return *heads_[live_]; }
+
+    // Bring the head in line with the head parameters. Same grid: retune in
+    // place. New grid: build it in the spare membrane, hand the vibration
+    // over, swap. A mallet still on the head finishes its hit on the old grid
+    // first, unless `force` (a new hit is about to replace it).
+    void updateGrid(bool force) {
+        const MembraneParams p = headParams();
+        const int cells = wantedCells(p);
+        CircularMembrane<float>& old = live();
+        if (cells == old.cells() && old.retune(p)) {
+            gridPending_ = false;
+            return;
+        }
+        if (!force && old.malletActive()) {
+            gridPending_ = true;
+            return;
+        }
+        CircularMembrane<float>& next = *heads_[1 - live_];
+        next.configure(p, cells);
+        if (!asleep_) next.resampleFrom(old);
+        live_ = 1 - live_;
         applyPickup();
-        dirty_ = false;
+        gridPending_ = false;
     }
 
     void applyPickup() {
         const double r = values_[kPickup], a = values_[kPickupAngle] * 3.141592653589793 / 180.0;
-        drum_->setPickup(r * std::cos(a), r * std::sin(a));
+        live().setPickup(r * std::cos(a), r * std::sin(a));
     }
 
     double values_[kParamCount] = {};
     double sampleRate_ = 48000.0;
-    std::unique_ptr<CircularMembrane<float>> drum_;
-    bool dirty_ = false;
+    std::unique_ptr<CircularMembrane<float>> heads_[2]; // the live one and a spare for grid changes
+    int live_ = 0;
+    bool gridPending_ = false;
     bool asleep_ = true;
     double quietSamples_ = 0;
 };

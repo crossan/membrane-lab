@@ -118,33 +118,27 @@ public:
         mallet_.w.reserve(total);
     }
 
-    void configure(const MembraneParams& p) {
-        if (p.radius <= 0 || p.waveSpeed <= 0 || p.sampleRate <= 0 || p.gridScale < 1.0 || p.hfDamping < 0 ||
-            p.density <= 0 || p.bendingStiffness < 0)
-            throw std::invalid_argument("invalid membrane parameters");
+    // Build the grid for p, at rest: the finest grid the stability limit allows.
+    void configure(const MembraneParams& p) { configure(p, cellsFor(p)); }
+
+    // Build the grid for p with `cells` cells across the diameter, at rest.
+    // cells may be fewer than cellsFor(p) (coarser, cheaper) but never more.
+    void configure(const MembraneParams& p, int cells) {
+        validate(p);
+        if (cells < 1 || cells > cellsFor(p)) throw std::invalid_argument("grid finer than the stability limit");
 
         params_ = p;
         k_ = 1.0 / p.sampleRate;
-        const double c = p.waveSpeed;
-        const double sigma1 = p.hfDamping;
-        const double kappa = p.bendingStiffness;
-
-        const double diameter = 2.0 * p.radius;
-        const int cells = cellsFor(p);
-        h_ = diameter / cells;
+        cells_ = cells;
+        h_ = 2.0 * p.radius / cells;
         n_ = static_cast<std::size_t>(cells) + 3; // one clamped cell of margin on each side
-
-        const double lambda = c * k_ / h_;
-        lambda2_ = static_cast<T>(lambda * lambda);
-        setT60(p.t60);
-        s1_ = static_cast<T>(2.0 * sigma1 * k_ / (h_ * h_));
-        mu2_ = static_cast<T>(kappa * kappa * k_ * k_ / (h_ * h_ * h_ * h_));
+        setCoefficients();
 
         const std::size_t total = n_ * n_;
         u_.assign(total, T(0));
         u1_.assign(total, T(0));
         u2_.assign(total, T(0));
-        lapU_.assign(kappa > 0 ? total : 0, T(0));
+        lapU_.assign(p.bendingStiffness > 0 ? total : 0, T(0));
 
         // The circle is convex, so its interior on each row is one contiguous
         // run [rowBegin_[j], rowEnd_[j]). Points outside it start at zero and
@@ -183,6 +177,58 @@ public:
         }
         mallet_.clear();
         setPickup(0.3, 0.2);
+    }
+
+    // Change size, wave speed, damping and stiffness while the head rings,
+    // keeping the grid: the same cells across the diameter, so the same points
+    // and the same vibration, now with spacing 2 radius / cells and the new
+    // coefficients. Like changing a real head's tension: the ringing bends in
+    // pitch. Returns false, and changes nothing, if the grid would be finer
+    // than p's stability limit; build a new grid then (configure, resampleFrom).
+    // The sample rate must not change. Allocates nothing after reserve().
+    bool retune(const MembraneParams& p) {
+        validate(p);
+        MembraneParams unscaled = p;
+        unscaled.gridScale = 1.0;
+        if (p.sampleRate != params_.sampleRate || cells_ > cellsFor(unscaled)) return false;
+        params_ = p;
+        h_ = 2.0 * p.radius / cells_;
+        setCoefficients();
+        if (p.bendingStiffness > 0 && lapU_.size() != n_ * n_) lapU_.assign(n_ * n_, T(0));
+        return true;
+    }
+
+    // Take over another membrane's vibration: this grid's displacement at the
+    // last two steps, sampled from `src` at the same place on the head (in
+    // units of the radius), bilinearly. Both may have any grid; the shape of
+    // the motion carries over and its pitch follows this membrane's size and
+    // tension. Any mallet is dropped. Allocates nothing after reserve().
+    void resampleFrom(const CircularMembrane& src) {
+        if (&src == this) return;
+        const double centre = 0.5 * static_cast<double>(n_ - 1);
+        const double srcCentre = 0.5 * static_cast<double>(src.n_ - 1);
+        const double scale = static_cast<double>(src.cells_) / static_cast<double>(cells_);
+        const double maxIdx = static_cast<double>(src.n_ - 2);
+        for (std::size_t j = 0; j < n_; ++j) {
+            const double y = std::clamp(srcCentre + (static_cast<double>(j) - centre) * scale, 0.0, maxIdx);
+            const std::size_t sj = static_cast<std::size_t>(y);
+            const double fy = y - static_cast<double>(sj);
+            for (std::size_t i = rowBegin_[j]; i < rowEnd_[j]; ++i) {
+                const double x = std::clamp(srcCentre + (static_cast<double>(i) - centre) * scale, 0.0, maxIdx);
+                const std::size_t si = static_cast<std::size_t>(x);
+                const double fx = x - static_cast<double>(si);
+                const std::size_t a = si + src.n_ * sj, c = i + n_ * j;
+                auto sample = [&](const std::vector<T>& g) {
+                    const double top = static_cast<double>(g[a]) * (1.0 - fx) + static_cast<double>(g[a + 1]) * fx;
+                    const double bottom = static_cast<double>(g[a + src.n_]) * (1.0 - fx) +
+                                          static_cast<double>(g[a + src.n_ + 1]) * fx;
+                    return static_cast<T>(top * (1.0 - fy) + bottom * fy);
+                };
+                u_[c] = sample(src.u_);
+                u1_[c] = sample(src.u1_);
+            }
+        }
+        mallet_.clear();
     }
 
     // Overall decay time in seconds (0 = no frequency-independent loss). Safe
@@ -396,12 +442,29 @@ public:
     }
 
     std::size_t gridSize() const { return n_; }
+    int cells() const { return cells_; }
     std::size_t interiorPoints() const { return interior_; }
     double gridSpacing() const { return h_; }
     double courant() const { return params_.waveSpeed * k_ / h_; }
     const MembraneParams& params() const { return params_; }
 
 private:
+    static void validate(const MembraneParams& p) {
+        if (!(p.radius > 0) || !(p.waveSpeed > 0) || !(p.sampleRate > 0) || !(p.gridScale >= 1.0) ||
+            !(p.hfDamping >= 0) || !(p.density > 0) || !(p.bendingStiffness >= 0))
+            throw std::invalid_argument("invalid membrane parameters");
+    }
+
+    // Every coefficient that depends on h, c, sigma0, sigma1 and kappa.
+    void setCoefficients() {
+        const double lambda = params_.waveSpeed * k_ / h_;
+        lambda2_ = static_cast<T>(lambda * lambda);
+        setT60(params_.t60); // also the mallet's, which depend on h
+        s1_ = static_cast<T>(2.0 * params_.hfDamping * k_ / (h_ * h_));
+        const double kappa = params_.bendingStiffness;
+        mu2_ = static_cast<T>(kappa * kappa * k_ * k_ / (h_ * h_ * h_ * h_));
+    }
+
     struct MalletState {
         bool active = false;
         MalletParams params;
@@ -561,6 +624,7 @@ private:
 
     MembraneParams params_;
     double k_ = 0, h_ = 0;
+    int cells_ = 0;
     std::size_t n_ = 0, interior_ = 0;
     T lambda2_{}, invDenom_{}, prevCoeff_{}, s1_{}, mu2_{};
     std::vector<T> u_, u1_, u2_;

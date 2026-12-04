@@ -100,18 +100,169 @@ void gridRespectsPointBudget() {
     check(worstWork <= 1.0, "work per second / budget (worst)", worstWork);
 }
 
-// Decay changes a ringing head at once; Size waits for the next hit.
-void liveAndNextHitParams() {
+std::vector<float> renderSeconds(DrumEngine& e, double seconds, double rate = 48000.0) {
+    std::vector<float> out(static_cast<std::size_t>(seconds * rate)), r(out.size());
+    for (std::size_t at = 0; at < out.size(); at += 256) {
+        const auto n = static_cast<uint32_t>(std::min<std::size_t>(256, out.size() - at));
+        e.render(out.data() + at, r.data() + at, n);
+    }
+    return out;
+}
+
+// Strongest frequency between lo and hi Hz (1 Hz steps, Hann window).
+double peakFrequency(const std::vector<float>& x, double lo = 60.0, double hi = 1500.0, double rate = 48000.0) {
+    const std::size_t n = x.size();
+    std::vector<double> w(n);
+    for (std::size_t i = 0; i < n; ++i) w[i] = x[i] * (0.5 - 0.5 * std::cos(2.0 * M_PI * double(i) / double(n - 1)));
+    double best = 0.0, bestF = lo;
+    for (double f = lo; f <= hi; f += 1.0) {
+        // Goertzel
+        const double c = 2.0 * std::cos(2.0 * M_PI * f / rate);
+        double s1 = 0.0, s2 = 0.0;
+        for (double v : w) { const double s0 = v + c * s1 - s2; s2 = s1; s1 = s0; }
+        const double power = s1 * s1 + s2 * s2 - c * s1 * s2;
+        if (power > best) { best = power; bestF = f; }
+    }
+    // refine with a parabola through the neighbours
+    auto pw = [&](double f) {
+        const double c = 2.0 * std::cos(2.0 * M_PI * f / rate);
+        double s1 = 0.0, s2 = 0.0;
+        for (double v : w) { const double s0 = v + c * s1 - s2; s2 = s1; s1 = s0; }
+        return std::log(s1 * s1 + s2 * s2 - c * s1 * s2);
+    };
+    const double a = pw(bestF - 1.0), b = pw(bestF), cc = pw(bestF + 1.0);
+    const double d = a - 2.0 * b + cc;
+    return d < 0 ? bestF + 0.5 * (a - cc) / d : bestF;
+}
+
+double rms(const std::vector<float>& x, std::size_t from, std::size_t count) {
+    double s = 0.0;
+    for (std::size_t i = from; i < from + count; ++i) s += double(x[i]) * x[i];
+    return std::sqrt(s / double(count));
+}
+
+// Hit, let it ring, change one setting, and compare the ring's pitch before
+// and after. The ring must carry on (not restart from rest).
+struct Bend { double ratio, continuity; bool swapped; };
+Bend bendWhileRinging(DrumEngine& e, uint32_t id, double value) {
+    e.noteOn(1.0);
+    renderSeconds(e, 0.05);
+    const auto before = renderSeconds(e, 0.25);
+    const auto* head = e.membrane();
+    e.setParam(id, value);
+    const bool swapped = e.membrane() != head;
+    const auto after = renderSeconds(e, 0.25);
+    const std::size_t ms10 = 480;
+    return {peakFrequency(after) / peakFrequency(before),
+            rms(after, 0, ms10) / rms(before, before.size() - ms10, ms10), swapped};
+}
+
+// Size and Tension change the pitch of a head that is already ringing, by
+// the ideal-membrane ratio, without restarting it.
+void headSettingsBendTheRing() {
+    {   // A new grid: 15 to 20 cm needs more cells. f ~ 1 / radius.
+        DrumEngine e;
+        e.activate(48000.0);
+        const Bend b = bendWhileRinging(e, membrane::kSize, 20.0);
+        check(b.swapped, "Size 15 -> 20 cm builds a new grid", b.swapped ? 1.0 : 0.0);
+        check(std::fabs(b.ratio / 0.75 - 1.0) < 0.03, "Size 15 -> 20 cm: ring pitch ratio (0.75)", b.ratio);
+        check(b.continuity > 0.5 && b.continuity < 2.0, "Size 15 -> 20 cm: ring carries on (rms after / before)", b.continuity);
+    }
+    {   // f ~ wave speed. Fewer cells allowed: a new, coarser grid.
+        DrumEngine e;
+        e.activate(48000.0);
+        const Bend b = bendWhileRinging(e, membrane::kTension, 150.0);
+        check(b.swapped, "Tension 100 -> 150 m/s builds a new grid", b.swapped ? 1.0 : 0.0);
+        check(std::fabs(b.ratio / 1.5 - 1.0) < 0.03, "Tension 100 -> 150 m/s: ring pitch ratio (1.5)", b.ratio);
+        check(b.continuity > 0.5 && b.continuity < 2.0, "Tension 100 -> 150: ring carries on (rms after / before)", b.continuity);
+    }
+    {   // At the Grid Budget cap both sizes get the same cells: retuned in place.
+        DrumEngine e;
+        e.activate(48000.0);
+        e.setParam(membrane::kGridBudget, 2.0);
+        const Bend b = bendWhileRinging(e, membrane::kSize, 20.0);
+        check(!b.swapped, "Size at the grid cap retunes in place (no new grid)", b.swapped ? 1.0 : 0.0);
+        check(std::fabs(b.ratio / 0.75 - 1.0) < 0.03, "Size retuned in place: ring pitch ratio (0.75)", b.ratio);
+        check(b.continuity > 0.5 && b.continuity < 2.0, "Size retuned in place: ring carries on", b.continuity);
+    }
+}
+
+// Decay applies at once. Mallet settings wait for the next hit and leave the
+// ringing head alone.
+void malletSettingsLeaveTheRingAlone() {
     DrumEngine e;
     e.activate(48000.0);
     e.noteOn(1.0);
-    const auto side = e.membrane()->gridSize();
-    e.setParam(membrane::kSize, 25.0);
-    check(e.membrane()->gridSize() == side, "Size does not rebuild a ringing head", double(e.membrane()->gridSize()));
+    renderSeconds(e, 0.1);
+    const double energy = e.membrane()->energy();
+    const auto* head = e.membrane();
+    e.setParam(membrane::kHardness, 10.0);
+    e.setParam(membrane::kMalletMass, 40.0);
+    e.setParam(membrane::kStrike, 0.8);
+    e.setParam(membrane::kHitSpeed, 9.0);
+    check(e.membrane() == head && e.membrane()->energy() == energy, "mallet settings leave the ringing head alone",
+          e.membrane()->energy() / energy);
     e.setParam(membrane::kDecay, 0.2);
     check(e.membrane()->params().t60 == 0.2, "Decay applies at once (t60)", e.membrane()->params().t60);
+}
+
+// A grid change while the mallet is on the head waits for it to leave; a new
+// hit applies it at once, so a setting and a note at the same sample always
+// give that note the new grid.
+void gridChangeAndTheMallet() {
+    DrumEngine e;
+    e.activate(48000.0);
     e.noteOn(1.0);
-    check(e.membrane()->gridSize() > side, "Size applies at the next hit (grid side)", double(e.membrane()->gridSize()));
+    e.setParam(membrane::kSize, 25.0);
+    check(e.gridPending(), "grid change waits while the mallet is on the head", e.gridPending() ? 1.0 : 0.0);
+    int blocks = 0;
+    std::vector<float> l(64), r(64);
+    while (e.gridPending() && blocks < 100) { e.render(l.data(), r.data(), 64); ++blocks; }
+    const double ms = blocks * 64 / 48.0;
+    check(!e.gridPending() && ms < 20.0, "and applies once the mallet leaves (ms)", ms);
+
+    e.setParam(membrane::kSize, 10.0);
+    e.noteOn(1.0);
+    e.setParam(membrane::kSize, 20.0); // mallet on: pending
+    e.noteOn(1.0);                     // same sample: the new hit gets the new grid
+    const int want = e.wantedCells(e.headParams());
+    check(!e.gridPending() && e.membrane()->cells() == want, "a hit applies a pending grid change (cells)",
+          double(e.membrane()->cells()));
+}
+
+// Sweep Size and Tension across their whole range every 32 samples while the
+// drum is hit four times a second: output stays finite and bounded, nothing
+// allocates, and ending at the defaults gives exactly the default grid.
+void sweepWhileRinging() {
+    DrumEngine e;
+    e.activate(48000.0);
+    std::vector<float> l(32), r(32);
+    double peak = 0.0;
+    bool finite = true;
+    const long before = g_allocations.load();
+    const int blocks = 3 * 48000 / 32;
+    for (int b = 0; b < blocks; ++b) {
+        const double t = b * 32 / 48000.0;
+        if (b % (48000 / 4 / 32) == 0) e.noteOn(0.8);
+        e.setParam(membrane::kSize, 17.5 + 12.5 * std::sin(2.0 * M_PI * 0.7 * t));
+        e.setParam(membrane::kTension, 175.0 + 125.0 * std::sin(2.0 * M_PI * 0.45 * t + 1.0));
+        e.render(l.data(), r.data(), 32);
+        for (float y : l) { finite = finite && std::isfinite(y); peak = std::max(peak, double(std::fabs(y))); }
+    }
+    const long made = g_allocations.load() - before;
+    check(finite, "sweeping Size and Tension while ringing: finite output", finite ? 1.0 : 0.0);
+    check(peak < 2.0, "sweeping Size and Tension: peak stays bounded", peak);
+    check(made == 0, "sweeping Size and Tension: no allocations (count)", double(made));
+
+    e.setParam(membrane::kSize, membrane::kParams[membrane::kSize].def);
+    e.setParam(membrane::kTension, membrane::kParams[membrane::kTension].def);
+    renderSeconds(e, 0.05);
+    DrumEngine fresh;
+    fresh.activate(48000.0);
+    const bool same = e.membrane()->cells() == fresh.membrane()->cells() &&
+                      e.membrane()->gridSpacing() == fresh.membrane()->gridSpacing() &&
+                      e.membrane()->courant() == fresh.membrane()->courant();
+    check(same, "back at the defaults: exactly the default grid", same ? 1.0 : 0.0);
 }
 
 // A hit decays, the engine notices silence and stops computing.
@@ -161,7 +312,10 @@ int main() {
     defaultHitLevel();
     audioThreadDoesNotAllocate();
     gridRespectsPointBudget();
-    liveAndNextHitParams();
+    headSettingsBendTheRing();
+    malletSettingsLeaveTheRingAlone();
+    gridChangeAndTheMallet();
+    sweepWhileRinging();
     fallsAsleepAfterDecay();
     anySampleRate();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);

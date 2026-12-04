@@ -113,5 +113,5 @@ than the current figure for the same speed. Ratios between them still hold.
 - [x] `Membrane.clap`: one drum per instance, mallet hit on note-on, 13 parameters, saved state, zero latency, nothing allocated on the audio thread, sleeps when silent. Tested with a minimal CLAP host in `tests/`.
 - [x] Run clap-validator on it: 34 passed, 9 skipped, 1 failed (inf at 1234.57 Hz, from a grid finer than the stability limit). Fixed in the core; the rerun gives 35 passed, 0 failed, 9 skipped
 - [ ] Load it in Bitwig and check the DSP meter against the CPU table in `plugin/README.md`
-- [ ] Rebuild the grid off the audio thread, so Size and Tension can be swept while the drum rings
+- [x] Sweep Size and Tension while the drum rings. Same cells across: the head is retuned in place (`retune`). New grid: a second, reserved membrane is built and takes over the vibration (`resampleFrom`, bilinear in units of the radius). The ring bends by the ideal ratio (15 → 20 cm gives 0.751, 100 → 150 m/s gives 1.495). Kept on the audio thread: a rebuild costs 15–20 µs (2–7 time steps) and allocates nothing, and doing it at the exact sample keeps it deterministic. Mallet settings no longer restart the head
 - [ ] Note pitch → tension, and per-voice modulation

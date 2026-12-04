@@ -22,11 +22,11 @@ downloads.
 
 | Parameter | Range | Default | Applies |
 | --- | --- | --- | --- |
-| Size | 5–30 cm radius | 15 cm | next hit |
-| Tension | 50–300 m/s wave speed | 100 m/s | next hit |
+| Size | 5–30 cm radius | 15 cm | at once |
+| Tension | 50–300 m/s wave speed | 100 m/s | at once |
 | Decay | 0.05–10 s (T60) | 1.5 s | at once |
-| HF Damping | 0–10 ×10⁻³ m²/s | 1 | next hit |
-| Stiffness | 0–2 m²/s (κ) | 0 | next hit |
+| HF Damping | 0–10 ×10⁻³ m²/s | 1 | at once |
+| Stiffness | 0–2 m²/s (κ) | 0 | at once |
 | Strike Position | 0–95% of the radius | 40% | next hit |
 | Pickup Position | 0–95% of the radius | 30% | at once |
 | Pickup Angle | 0–180° from the strike line | 35° | at once |
@@ -34,12 +34,26 @@ downloads.
 | Mallet Mass | 2–50 g | 10 g | next hit |
 | Hit Speed | 0.5–10 m/s at full velocity | 4 m/s | next hit |
 | Output Gain | −36 to +24 dB | 0 dB | at once |
-| Grid Budget | 2k–60k points | 20k | next hit |
+| Grid Budget | 2k–60k points | 20k | at once |
 
-"Next hit" parameters change the grid, so they rebuild the head at the next
-note, which starts from rest. Changing them without a full restart, so they can
-be swept while the drum rings, is a later job. Velocity scales the mallet speed.
-A full-velocity hit with the defaults peaks near −6 dBFS.
+"At once" applies even while the head rings, so Size and Tension bend the
+pitch of a ringing drum, as pressing on a real head does. When the grid can
+stay (the same number of cells across), the head is retuned in place. When it
+cannot, a second membrane, reserved at activation, is built and takes over the
+vibration, sampled at the same places on the head. While the mallet is still
+on the head (up to about 8 ms after a hit), a grid change waits for it to
+leave; a new note applies it at once, so a setting and a note at the same
+sample always give that note the new head. The same settings always give the
+same grid, whatever came before.
+
+Building a grid takes about 15–20 µs on the M5 Ultra (the cost of 2–7 time
+steps) and allocates nothing, so it is done on the audio thread at the exact
+sample, rather than on another thread with a hand-off whose timing would
+depend on the host.
+
+"Next hit" parameters are the mallet's: they are read at each note and leave a
+ringing head alone. Velocity scales the mallet speed. A full-velocity hit with
+the defaults peaks near −6 dBFS.
 
 **Grid Budget** caps the CPU, not just the grid. It counts points at 48 kHz.
 At higher sample rates it allows proportionally fewer, and with stiffness
@@ -64,7 +78,8 @@ the M5 Ultra, one performance core:
   added later. Events are applied at their exact sample. Note choke silences
   the head.
 - Real time: the core reserves every buffer for the largest grid at
-  activation, so nothing on the audio thread allocates (tested). Denormals are
+  activation, for both membranes, so nothing on the audio thread allocates,
+  even while Size and Tension are swept (tested). Denormals are
   flushed to zero during `process()`. Once the head falls below −120 dBFS for
   a quarter of a second, the plugin stops computing and returns
   `CLAP_PROCESS_SLEEP` until the next note.

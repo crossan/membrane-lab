@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <stdexcept>
 #include <cstdio>
 #include <cstdlib>
 #include <new>
@@ -452,6 +453,72 @@ void tinyGridsStayStable() {
     check(worstCourant <= 1.0 / std::sqrt(2.0) + 1e-12, "Courant never above 1/sqrt(2) on a drum with points", worstCourant);
 }
 
+// retune() keeps the grid and changes the coefficients. Retuned before any
+// step it matches a head built for the new settings on that grid; retuned to
+// the same settings mid-ring it changes nothing; past the stability limit it
+// refuses and leaves the head as it was.
+void retuneKeepsTheGrid() {
+    auto p1 = smallDrum();
+    auto p2 = p1;
+    p2.waveSpeed = p1.waveSpeed * 1.2; // allows fewer cells
+    p2.radius = p1.radius * 1.1;
+    p2.hfDamping = 2e-3;
+    p2.bendingStiffness = 0.5;
+    const int cells = membrane::CircularMembrane<double>::cellsFor(p2);
+    membrane::CircularMembrane<double> a(p1), b(p1);
+    a.configure(p2, cells);
+    b.configure(p1, cells);
+    const bool ok = b.retune(p2);
+    a.hitMallet(0.3, 0.1, 2.0);
+    b.hitMallet(0.3, 0.1, 2.0);
+    double worst = 0.0;
+    for (int n = 0; n < 4000; ++n) worst = std::max(worst, std::fabs(a.step() - b.step()));
+    check(ok && worst == 0.0, "retune matches configure on the same grid (max difference)", worst);
+
+    membrane::CircularMembrane<double> c(p1), d(p1);
+    c.hitMallet(0.3, 0.1, 2.0);
+    d.hitMallet(0.3, 0.1, 2.0);
+    for (int n = 0; n < 1000; ++n) { c.step(); d.step(); }
+    d.retune(p1);
+    worst = 0.0;
+    for (int n = 0; n < 4000; ++n) worst = std::max(worst, std::fabs(c.step() - d.step()));
+    check(worst == 0.0, "retune to the same settings mid-ring changes nothing", worst);
+
+    auto tooFast = p1;
+    tooFast.waveSpeed = p1.waveSpeed * 1.5;
+    const double h = d.gridSpacing();
+    const bool refused = !d.retune(tooFast);
+    check(refused && d.gridSpacing() == h && d.params().waveSpeed == p1.waveSpeed,
+          "retune past the stability limit is refused", refused ? 1.0 : 0.0);
+
+    bool threw = false;
+    try { d.configure(p1, membrane::CircularMembrane<double>::cellsFor(p1) + 1); } catch (const std::invalid_argument&) { threw = true; }
+    check(threw, "configure refuses a grid finer than the limit", threw ? 1.0 : 0.0);
+}
+
+// resampleFrom() onto an identical grid is an exact copy: the copy then plays
+// on sample for sample. Onto a different grid it keeps the ringing and does
+// not add energy beyond what interpolation can.
+void resampleCarriesTheRing() {
+    auto p = smallDrum();
+    p.t60 = 2.0;
+    membrane::CircularMembrane<double> a(p), b(p);
+    a.hitMallet(0.3, 0.1, 2.0);
+    for (int n = 0; n < 2000; ++n) a.step();
+    b.resampleFrom(a);
+    double worst = 0.0;
+    for (int n = 0; n < 4000; ++n) worst = std::max(worst, std::fabs(a.step() - b.step()));
+    check(!a.malletActive() && worst == 0.0, "resample onto the same grid is exact (max difference)", worst);
+
+    // Same head, a coarser grid: energy is about the same.
+    const int cells = membrane::CircularMembrane<double>::cellsFor(p);
+    membrane::CircularMembrane<double> coarse(p);
+    coarse.configure(p, cells * 3 / 4);
+    coarse.resampleFrom(a);
+    const double ratio = coarse.energy() / a.energy();
+    check(ratio > 0.7 && ratio < 1.1, "resample to a 3/4 grid keeps the energy (ratio)", ratio);
+}
+
 } // namespace
 
 int main() {
@@ -471,6 +538,8 @@ int main() {
     realTimePathDoesNotAllocate();
     setT60MatchesConfigure();
     tinyGridsStayStable();
+    retuneKeepsTheGrid();
+    resampleCarriesTheRing();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);
     return failures ? 1 : 0;
 }
