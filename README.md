@@ -37,6 +37,7 @@ ctest --test-dir build --output-on-failure
 ./build/membrane-render --out big.wav --radius 0.3 --speed 70 --t60 4 --strike 0.7 0.1
 ./build/membrane-render --out soft.wav --mallet 0.5                # felt mallet at 0.5 m/s
 ./build/membrane-render --out hard.wav --mallet 5                  # same mallet at 5 m/s: brighter
+./build/membrane-render --out plate.wav --stiffness 2 --hf 0      # very stiff head: stretched, bell-like partials
 ./build/membrane-render --help
 ```
 
@@ -54,7 +55,8 @@ python3 python/membrane_sketch.py --out sketch.wav --plot
 ## The model
 
 `CircularMembrane<T>` is an explicit finite-difference scheme for the 2D wave
-equation with two loss terms (Bilbao, *Numerical Sound Synthesis*, ch. 11):
+equation with two loss terms and optional bending stiffness (Bilbao,
+*Numerical Sound Synthesis*, ch. 11–12):
 
 - `waveSpeed` (m/s) sets pitch and tension; the grid is the finest the sample rate allows.
 - `t60` sets the overall decay; `hfDamping` makes high partials die faster.
@@ -62,6 +64,13 @@ equation with two loss terms (Bilbao, *Numerical Sound Synthesis*, ch. 11):
   the fundamental reads about 1% flat at the default size.
 - `strike()` adds a raised-cosine velocity bump; the output is the membrane
   velocity at the pickup point.
+- `bendingStiffness` (κ, m²/s) adds `−κ²∇⁴u` for thick heads: higher partials
+  rise more than lower ones, so the overtones stretch and the tone gets less
+  harmonic. `bendingStiffnessOf(E, thickness, ν, density)` gives κ for a
+  material; a 0.19 mm Mylar head is about 0.11, a 2 × 0.25 mm two-ply about
+  0.28, and these raise the two lowest modes by under 2.5%. The edge is clamped
+  for bending too (the head cannot pivot about the rim). Stiffness coarsens
+  the grid the sample rate allows, so the staircase edge reads a little flatter.
 - `hitMallet()` hits it with a felt mallet instead: a mass on a nonlinear
   (Hertz) spring, `F = K·compression^α`, spread over a small contact patch.
   The felt stiffens as it compresses, so harder hits are shorter and brighter.
@@ -77,6 +86,9 @@ With the mallet, they check that membrane + mallet + felt energy is conserved
 (lossless) or only falls (lossy), that on a near-rigid head a linear felt gives
 the textbook contact time π√(M/K) to within one sample, that a 5 m/s hit is
 brighter than a 0.5 m/s one, and that a very hard hit in float stays bounded.
+With stiffness, they check energy (with and without the mallet), float
+stability, and the two lowest axisymmetric modes against clamped stiff-membrane
+theory (Bessel J and I solutions) at 192 kHz, including the stretch between them.
 
 ## Phase 1 to-do
 
@@ -93,6 +105,6 @@ than the current figure for the same speed. Ratios between them still hold.
 - [x] Separate loop for `hfDamping = 0`: it skips the `L(u[n-1])` term, which is multiplied by zero there. Bit-identical output. Undamped drums are 34–37% faster (0.16–0.17 ns per point inside the drum, 103² to 675²); damped ones are unchanged (0.25–0.27 ns).
 - [x] Nonlinear (Hertzian) mallet, `hitMallet()` and `--mallet V`. Defaults: 10 g, K = 1e8 N/m^2.5, α = 2.5, 1.5 cm patch. On the default 30 cm head, 0.5 → 5 m/s moves the spectral centroid of the first 100 ms from about 340 to 740 Hz. Stiffer felt (K ≳ 1e9) is far stiffer than the head under the patch, so the head sets the contact and hit speed barely changes the tone. A 20 g mallet weighs as much as the whole 30 cm head (18 g) and sounds dull. The mallet is dropped once it bounces clear, so it cannot hit twice. No measurable cost per sample.
 - [ ] Tune `t60` and `hfDamping` against a real tom recording
-- [ ] Add a stiffness term for thicker heads
+- [x] Bending stiffness for thicker heads, `bendingStiffness` and `--stiffness K`. Clamped for bending at the rim; stability is `h² ≥ a + √(a² + 16κ²k²)` with `a = c²k² + 4σ₁k`, checked tight (blows up just below it). With κ = 1 at 192 kHz, the (0,1) and (0,2) modes are 3.0% and 3.4% below clamped theory, and the error shrinks with a finer grid. The (0,2)/(0,1) stretch is within 0.4% of theory. Cost per point roughly doubles (a second Laplacian pass), but stiffness also coarsens the grid. On a 0.6 m head: κ = 0.11 takes 1.2× as long as κ = 0, and κ = 0.28 takes 0.6× as long. Non-stiff drums are bit-identical and no slower.
 
 Then Phase 2: wrap the same DSP core in a CLAP plugin (see `plugin/`).

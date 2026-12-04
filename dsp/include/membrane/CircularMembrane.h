@@ -5,21 +5,26 @@
 //
 // The scheme follows Bilbao, "Numerical Sound Synthesis" (2009), ch. 11:
 //
-//   d2u/dt2 = c^2 Lap(u) - 2 sigma0 du/dt + 2 sigma1 d/dt Lap(u)
+//   d2u/dt2 = c^2 Lap(u) - kappa^2 Lap(Lap(u)) - 2 sigma0 du/dt + 2 sigma1 d/dt Lap(u)
 //
 // discretised as
 //
 //   (1 + sigma0 k) u[n+1] = 2 u[n] - (1 - sigma0 k) u[n-1]
 //                           + lambda^2 L(u[n])
+//                           - mu^2 L(L(u[n]))
 //                           + (2 sigma1 k / h^2) (L(u[n]) - L(u[n-1]))
 //
 // where L is the 5-point Laplacian (without the 1/h^2), k = 1/sampleRate,
-// h is the grid spacing and lambda = c k / h. The grid spacing is chosen as the
-// smallest value that keeps the scheme stable, so the grid is as fine as the
-// sample rate allows.
+// h is the grid spacing, lambda = c k / h and mu = kappa k / h^2. The kappa
+// term is bending stiffness (kappa = sqrt(D / density), D the head's flexural
+// rigidity); it is zero for an ideal membrane. The grid spacing is chosen as
+// the smallest value that keeps the scheme stable, so the grid is as fine as
+// the sample rate allows.
 //
-// The boundary is a clamped circle (u = 0 outside the radius), drawn as a
-// staircase on the square grid.
+// The boundary is a clamped circle drawn as a staircase on the square grid:
+// u = 0 outside the radius. With stiffness, L(u) is also taken at the points
+// just outside (where it is not zero), which makes the edge clamped for bending
+// too: the head cannot pivot about the rim.
 //
 // A felt mallet (hitMallet) is a mass M on a nonlinear spring. The force is
 // Hertz's law, F = K [eta]_+^alpha, where eta = z - <J, u> is how far the mallet
@@ -52,7 +57,15 @@ struct MembraneParams {
     double sampleRate = 48000.0; // Hz
     double gridScale = 1.0;      // >= 1 makes the grid coarser than the stability limit (cheaper, lower bandwidth)
     double density = 0.26;       // kg/m^2, surface density (about a 0.19 mm Mylar head); tension = density * waveSpeed^2
+    double bendingStiffness = 0; // kappa, m^2/s = sqrt(D / density); 0 = ideal membrane. See bendingStiffnessOf()
 };
+
+// kappa for a head of uniform material: D = E H^3 / (12 (1 - nu^2)), kappa = sqrt(D / density).
+// E in Pa, thickness H in m, density in kg/m^2. Mylar is about E = 4.5e9, nu = 0.38.
+inline double bendingStiffnessOf(double youngsModulus, double thickness, double poissonRatio, double density) {
+    const double d = youngsModulus * thickness * thickness * thickness / (12.0 * (1.0 - poissonRatio * poissonRatio));
+    return std::sqrt(d / density);
+}
 
 // A felt mallet, for CircularMembrane::hitMallet.
 struct MalletParams {
@@ -77,7 +90,7 @@ public:
 
     void configure(const MembraneParams& p) {
         if (p.radius <= 0 || p.waveSpeed <= 0 || p.sampleRate <= 0 || p.gridScale < 1.0 || p.hfDamping < 0 ||
-            p.density <= 0)
+            p.density <= 0 || p.bendingStiffness < 0)
             throw std::invalid_argument("invalid membrane parameters");
 
         params_ = p;
@@ -86,9 +99,12 @@ public:
         const double sigma0 = p.t60 > 0 ? 6.0 * std::log(10.0) / p.t60 : 0.0;
         const double sigma1 = p.hfDamping;
 
-        // Stability (von Neumann) for this scheme in 2D:
-        //   h >= sqrt(2 (c^2 k^2 + 4 sigma1 k))
-        const double hMin = std::sqrt(2.0 * (c * c * k_ * k_ + 4.0 * sigma1 * k_)) * p.gridScale;
+        // Stability (von Neumann) for this scheme in 2D, with a = c^2 k^2 + 4 sigma1 k:
+        //   h^2 >= a + sqrt(a^2 + 16 kappa^2 k^2)
+        // which is h >= sqrt(2 a) for a membrane and h >= 2 sqrt(kappa k) for a plate.
+        const double kappa = p.bendingStiffness;
+        const double a = c * c * k_ * k_ + 4.0 * sigma1 * k_;
+        const double hMin = std::sqrt(a + std::sqrt(a * a + 16.0 * kappa * kappa * k_ * k_)) * p.gridScale;
 
         // Whole number of cells across the diameter, rounded down so h >= hMin.
         const double diameter = 2.0 * p.radius;
@@ -102,11 +118,13 @@ public:
         invDenom_ = static_cast<T>(1.0 / denom);
         prevCoeff_ = static_cast<T>(1.0 - sigma0 * k_);
         s1_ = static_cast<T>(2.0 * sigma1 * k_ / (h_ * h_));
+        mu2_ = static_cast<T>(kappa * kappa * k_ * k_ / (h_ * h_ * h_ * h_));
 
         const std::size_t total = n_ * n_;
         u_.assign(total, T(0));
         u1_.assign(total, T(0));
         u2_.assign(total, T(0));
+        lapU_.assign(kappa > 0 ? total : 0, T(0));
 
         // The circle is convex, so its interior on each row is one contiguous
         // run [rowBegin_[j], rowEnd_[j]). Points outside it start at zero and
@@ -128,6 +146,20 @@ public:
             rowBegin_[j] = begin;
             rowEnd_[j] = end;
             interior_ += end - begin;
+        }
+        // Points inside, or next to a point inside: where L(u) can be non-zero
+        // and so must be computed for the stiffness term. The interior never
+        // reaches rows or columns 0, 1, n-2, n-1, so these stay in 1..n-2.
+        lapBegin_.assign(n_, 0);
+        lapEnd_.assign(n_, 0);
+        for (std::size_t j = 1; j + 1 < n_; ++j) {
+            std::size_t begin = n_, end = 0;
+            for (std::size_t jj = j - 1; jj <= j + 1; ++jj) {
+                if (rowBegin_[jj] == rowEnd_[jj]) continue;
+                begin = std::min(begin, rowBegin_[jj] - 1);
+                end = std::max(end, rowEnd_[jj] + 1);
+            }
+            if (begin < end) { lapBegin_[j] = begin; lapEnd_[j] = end; }
         }
         mallet_ = MalletState{};
         setPickup(0.3, 0.2);
@@ -226,10 +258,13 @@ public:
         // Without high-frequency damping the L(u[n-1]) term is multiplied by
         // zero, so a loop that skips it gives the same samples with about 40%
         // fewer instructions.
-        if (s1_ == T(0))
-            updateGrid<false>();
-        else
-            updateGrid<true>();
+        const bool damped = s1_ != T(0), stiff = mu2_ != T(0);
+        if (stiff) {
+            computeLaplacian();
+            if (damped) updateGrid<true, true>(); else updateGrid<false, true>();
+        } else {
+            if (damped) updateGrid<true, false>(); else updateGrid<false, false>();
+        }
         if (mallet_.active) applyMallet();
 
         // rotate: u[n-1] <- u[n], u[n] <- u[n+1]
@@ -263,8 +298,21 @@ public:
                 }
             }
         }
+        // Bending: kappa^2 / 2 times <L(u[n+1]), L(u[n])> / h^4, over every point
+        // where L can be non-zero (inside the drum and the ring just outside).
+        double bending = 0.0;
+        if (params_.bendingStiffness > 0) {
+            auto lap = [&](const std::vector<T>& g, std::size_t c) {
+                return static_cast<double>(g[c - 1]) + static_cast<double>(g[c + 1]) +
+                       static_cast<double>(g[c - n]) + static_cast<double>(g[c + n]) -
+                       4.0 * static_cast<double>(g[c]);
+            };
+            for (std::size_t j = 1; j + 1 < n; ++j)
+                for (std::size_t i = 1; i + 1 < n; ++i) bending += lap(u_, i + n * j) * lap(u1_, i + n * j);
+        }
+        const double kappa2 = params_.bendingStiffness * params_.bendingStiffness;
         const double area = h_ * h_;
-        return area * (0.5 * kinetic + 0.5 * c2 * potential / (h_ * h_));
+        return area * (0.5 * kinetic + 0.5 * c2 * potential / (h_ * h_) + 0.5 * kappa2 * bending / (h_ * h_ * h_ * h_));
     }
 
     // Energy of the mallet and its felt, on the same time grid as energy():
@@ -388,10 +436,26 @@ private:
     }
 
     // One time step over every point inside the drum, writing u[n+1] into u2_.
-    template <bool HfDamping>
+    // L(u[n]) into lapU_, wherever it can be non-zero. For the stiffness term.
+    void computeLaplacian() {
+        const std::size_t n = n_;
+        const T* __restrict u = u_.data();
+        T* __restrict lu = lapU_.data();
+        for (std::size_t j = 1; j + 1 < n; ++j) {
+            const std::size_t row = j * n;
+            const std::size_t end = lapEnd_[j];
+            for (std::size_t i = lapBegin_[j]; i < end; ++i) {
+                const std::size_t c = row + i;
+                lu[c] = u[c - 1] + u[c + 1] + u[c - n] + u[c + n] - T(4) * u[c];
+            }
+        }
+    }
+
+    template <bool HfDamping, bool Stiff>
     void updateGrid() {
         const std::size_t n = n_;
-        const T l2 = lambda2_, s1 = s1_, pc = prevCoeff_, inv = invDenom_;
+        const T l2 = lambda2_, s1 = s1_, pc = prevCoeff_, inv = invDenom_, mu2 = mu2_;
+        const T* __restrict lu = lapU_.data();
         const T* __restrict u = u_.data();
         const T* __restrict u1 = u1_.data();
         T* __restrict out = u2_.data();
@@ -401,8 +465,15 @@ private:
             const std::size_t end = rowEnd_[j];
             for (std::size_t i = rowBegin_[j]; i < end; ++i) {
                 const std::size_t c = row + i;
-                const T lap = u[c - 1] + u[c + 1] + u[c - n] + u[c + n] - T(4) * u[c];
-                T next = T(2) * u[c] - pc * u1[c] + l2 * lap;
+                T lap, next;
+                if constexpr (Stiff) {
+                    lap = lu[c];
+                    const T bilap = lu[c - 1] + lu[c + 1] + lu[c - n] + lu[c + n] - T(4) * lu[c];
+                    next = T(2) * u[c] - pc * u1[c] + l2 * lap - mu2 * bilap;
+                } else {
+                    lap = u[c - 1] + u[c + 1] + u[c - n] + u[c + n] - T(4) * u[c];
+                    next = T(2) * u[c] - pc * u1[c] + l2 * lap;
+                }
                 if constexpr (HfDamping) {
                     const T lap1 = u1[c - 1] + u1[c + 1] + u1[c - n] + u1[c + n] - T(4) * u1[c];
                     next += s1 * (lap - lap1);
@@ -424,9 +495,11 @@ private:
     MembraneParams params_;
     double k_ = 0, h_ = 0;
     std::size_t n_ = 0, interior_ = 0;
-    T lambda2_{}, invDenom_{}, prevCoeff_{}, s1_{};
+    T lambda2_{}, invDenom_{}, prevCoeff_{}, s1_{}, mu2_{};
     std::vector<T> u_, u1_, u2_;
     std::vector<std::size_t> rowBegin_, rowEnd_;
+    std::vector<T> lapU_;                         // L(u[n]), only with stiffness
+    std::vector<std::size_t> lapBegin_, lapEnd_;  // where L(u) can be non-zero
     MalletState mallet_;
     std::size_t pi_ = 0, pj_ = 0;
     T fx_{}, fy_{};

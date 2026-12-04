@@ -32,6 +32,7 @@ void usage() {
         "  --mallet-k K       felt stiffness, N/m^alpha (default 1e8)\n"
         "  --mallet-alpha A   felt exponent (default 2.5)\n"
         "  --density KG/M2    head surface density (default 0.26)\n"
+        "  --stiffness K      bending stiffness kappa, m^2/s (default 0; a 0.19 mm Mylar head is about 0.1)\n"
         "  --pickup X Y       pickup position, units of radius (default 0.3 0.2)\n"
         "  --seconds S        length (default 3)\n"
         "  --rate HZ          sample rate (default 48000)\n"
@@ -66,6 +67,7 @@ int main(int argc, char** argv) {
         else if (k == "--mallet-mass") { mallet.mass = std::atof(arg()); a += 1; }
         else if (k == "--mallet-k") { mallet.stiffness = std::atof(arg()); a += 1; }
         else if (k == "--mallet-alpha") { mallet.exponent = std::atof(arg()); a += 1; }
+        else if (k == "--stiffness") { p.bendingStiffness = std::atof(arg()); a += 1; }
         else if (k == "--density") { p.density = std::atof(arg()); a += 1; }
         else if (k == "--seconds") { seconds = std::atof(arg()); a += 1; }
         else if (k == "--rate") { p.sampleRate = std::atof(arg()); a += 1; }

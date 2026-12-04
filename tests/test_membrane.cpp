@@ -107,21 +107,26 @@ void fundamentalMatchesTheory() {
 
 // Membrane + mallet + felt energy, lossless: conserved to rounding through
 // the whole contact, because the contact force uses the energy-conserving form.
+// Run on a plain and on a stiff head.
 void malletEnergyIsConserved() {
-    auto p = smallDrum();
-    p.t60 = 0.0;
-    p.hfDamping = 0.0;
-    membrane::CircularMembrane<double> d(p);
-    d.hitMallet(0.3, -0.2, 3.0);
-    d.step();
-    const double e0 = d.totalEnergy();
-    double worst = 0.0;
-    for (int n = 0; n < 20000; ++n) {
+    for (double kappa : {0.0, 0.5}) {
+        auto p = smallDrum();
+        p.t60 = 0.0;
+        p.hfDamping = 0.0;
+        p.bendingStiffness = kappa;
+        membrane::CircularMembrane<double> d(p);
+        d.hitMallet(0.3, -0.2, 3.0);
         d.step();
-        worst = std::max(worst, std::fabs(d.totalEnergy() - e0) / e0);
+        const double e0 = d.totalEnergy();
+        double worst = 0.0;
+        for (int n = 0; n < 20000; ++n) {
+            d.step();
+            worst = std::max(worst, std::fabs(d.totalEnergy() - e0) / e0);
+        }
+        check(worst < 1e-9, kappa > 0 ? "mallet lossless energy drift, stiff head" : "mallet lossless energy drift (relative)",
+              worst);
+        check(!d.malletActive(), "mallet bounces clear and is dropped", d.malletActive() ? 1.0 : 0.0);
     }
-    check(worst < 1e-9, "mallet lossless energy drift (relative)", worst);
-    check(!d.malletActive(), "mallet bounces clear and is dropped", d.malletActive() ? 1.0 : 0.0);
 }
 
 // With loss on, total energy may only go down, mallet included.
@@ -214,6 +219,152 @@ void malletFloatStaysStable() {
     check(finite && peak < 100.0f, "float hard mallet stays bounded (peak m/s)", peak);
 }
 
+// ---- Bending stiffness ----
+
+// Stiffness adds a term to the energy; lossless, it must still be conserved.
+void stiffEnergyIsConserved() {
+    auto p = smallDrum();
+    p.t60 = 0.0;
+    p.hfDamping = 0.0;
+    p.bendingStiffness = 1.0;
+    membrane::CircularMembrane<double> d(p);
+    d.strike(0.3, -0.2, 0.02);
+    d.step();
+    const double e0 = d.energy();
+    double worst = 0.0;
+    for (int n = 0; n < 20000; ++n) {
+        d.step();
+        worst = std::max(worst, std::fabs(d.energy() - e0) / e0);
+    }
+    check(worst < 1e-9, "stiff lossless energy drift (relative)", worst);
+}
+
+void stiffLossyEnergyNeverIncreases() {
+    auto p = smallDrum();
+    p.t60 = 0.8;
+    p.hfDamping = 0.005;
+    p.bendingStiffness = 0.5;
+    membrane::CircularMembrane<double> d(p);
+    d.strike(0.1, 0.4, 0.015);
+    d.step();
+    double prev = d.energy(), worstRise = 0.0;
+    const double e0 = prev;
+    for (int n = 0; n < 20000; ++n) {
+        d.step();
+        const double e = d.energy();
+        worstRise = std::max(worstRise, (e - prev) / e0);
+        prev = e;
+    }
+    check(worstRise <= 1e-12, "stiff lossy energy never rises (worst rise)", worstRise);
+}
+
+// Float at the (stiffness-adjusted) stability limit stays finite and bounded.
+void stiffFloatStaysStable() {
+    auto p = smallDrum();
+    p.t60 = 0.0;
+    p.bendingStiffness = 0.3;
+    membrane::CircularMembrane<float> d(p);
+    d.strike(0.0, 0.0, 0.02);
+    float peak = 0.0f;
+    bool finite = true;
+    for (int n = 0; n < 48000 * 4; ++n) {
+        const float y = d.step();
+        finite = finite && std::isfinite(y);
+        peak = std::max(peak, std::fabs(y));
+    }
+    check(finite && peak < 10.0f, "stiff float run stays bounded (peak m/s)", peak);
+}
+
+// Bessel functions for the stiff-membrane theory (libc++ has no std::cyl_bessel_j).
+// Power series: accurate for the small arguments used here.
+double besselJ(int nu, double x) {
+    double t = nu ? 0.5 * x : 1.0, s = t;
+    for (int m = 1; m < 80; ++m) {
+        t *= -(0.25 * x * x) / (m * (m + nu));
+        s += t;
+    }
+    return s;
+}
+double besselI1overI0(double x) {
+    if (x > 40.0) return 1.0 - 0.5 / x - 0.125 / (x * x);
+    double t0 = 1.0, s0 = 1.0, t1 = 0.5 * x, s1 = t1;
+    for (int m = 1; m < 200; ++m) {
+        t0 *= (0.25 * x * x) / (double(m) * m);
+        s0 += t0;
+        t1 *= (0.25 * x * x) / (double(m) * (m + 1));
+        s1 += t1;
+    }
+    return s1 / s0;
+}
+
+// Axisymmetric mode (0, m) of a stiff membrane clamped at radius R (u = 0 and
+// du/dr = 0). Modes are A J0(a r) + B I0(b r) with
+//   omega^2 = c^2 a^2 + kappa^2 a^4 = kappa^2 b^4 - c^2 b^2,
+// and the edge conditions give J0(aR) b I1(bR) + a J1(aR) I0(bR) = 0.
+// jZero is the membrane's Bessel zero for that mode; stiffness only raises it.
+double stiffClampedMode(double c, double kappa, double R, double jZero) {
+    auto g = [&](double w) {
+        const double q = std::sqrt(c * c * c * c + 4.0 * kappa * kappa * w * w);
+        const double a = std::sqrt((q - c * c) / (2.0 * kappa * kappa));
+        const double b = std::sqrt((q + c * c) / (2.0 * kappa * kappa));
+        return besselJ(0, a * R) * b * besselI1overI0(b * R) + a * besselJ(1, a * R);
+    };
+    double lo = 0.999 * c * jZero / R, glo = g(lo), hi = lo;
+    for (;;) { // walk up to the first sign change, then bisect
+        hi = lo * 1.002;
+        if ((g(hi) > 0) != (glo > 0)) break;
+        lo = hi;
+        glo = g(lo);
+    }
+    for (int i = 0; i < 100; ++i) {
+        const double m = 0.5 * (lo + hi), gm = g(m);
+        if ((gm > 0) == (glo > 0)) { lo = m; glo = gm; } else hi = m;
+    }
+    return 0.5 * (lo + hi) / (2.0 * 3.141592653589793);
+}
+
+double goertzelPeak(const std::vector<double>& y, double around, double rate) {
+    double bestF = 0.0, bestP = -1.0;
+    for (double f = 0.85 * around; f <= 1.15 * around; f += 0.0002 * around) {
+        const double w = 2.0 * 3.141592653589793 * f / rate;
+        const double coeff = 2.0 * std::cos(w);
+        double s1 = 0.0, s2 = 0.0;
+        for (double x : y) { const double s = x + coeff * s1 - s2; s2 = s1; s1 = s; }
+        const double power = s1 * s1 + s2 * s2 - coeff * s1 * s2;
+        if (power > bestP) { bestP = power; bestF = f; }
+    }
+    return bestF;
+}
+
+// A strongly stiff head: the two lowest axisymmetric modes against clamped
+// theory, and the stretch between them that makes stiff heads inharmonic.
+// Run at 192 kHz: stiffness coarsens the grid, and at 48 kHz the staircase
+// edge would dominate the error. Errors shrink toward the clamped values as
+// the grid is refined, which is also what shows the edge is clamped (a
+// simply supported edge would be 7% lower here).
+void stiffModesMatchTheory() {
+    const double j01 = 2.404825557695773, j02 = 5.520078110286311;
+    auto p = smallDrum();
+    p.t60 = 3.0;
+    p.bendingStiffness = 1.0;
+    p.sampleRate = 192000.0;
+    membrane::CircularMembrane<double> d(p);
+    d.setPickup(0.1, 0.05);
+    d.strike(0.0, 0.0, 0.03); // centre strike: only (0, m) modes
+    std::vector<double> y(static_cast<std::size_t>(0.5 * p.sampleRate));
+    for (double& v : y) v = d.step();
+
+    const double t1 = stiffClampedMode(p.waveSpeed, p.bendingStiffness, p.radius, j01);
+    const double t2 = stiffClampedMode(p.waveSpeed, p.bendingStiffness, p.radius, j02);
+    const double m1 = goertzelPeak(y, t1, p.sampleRate), m2 = goertzelPeak(y, t2, p.sampleRate);
+    std::printf("      (0,1) %.1f Hz, theory %.1f; (0,2) %.1f Hz, theory %.1f; ratio %.4f, theory %.4f, membrane %.4f\n",
+                m1, t1, m2, t2, m2 / m1, t2 / t1, j02 / j01);
+    const double err = std::max(std::fabs(m1 / t1 - 1.0), std::fabs(m2 / t2 - 1.0));
+    check(err < 0.04, "stiff modes within 4% of clamped theory (worst)", err);
+    const double ratioErr = std::fabs((m2 / m1) / (t2 / t1) - 1.0);
+    check(ratioErr < 0.01, "stiff (0,2)/(0,1) stretch within 1% of theory", ratioErr);
+}
+
 } // namespace
 
 int main() {
@@ -226,6 +377,10 @@ int main() {
     malletOnRigidWallMatchesTheory();
     harderHitIsBrighter();
     malletFloatStaysStable();
+    stiffEnergyIsConserved();
+    stiffLossyEnergyNeverIncreases();
+    stiffFloatStaysStable();
+    stiffModesMatchTheory();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);
     return failures ? 1 : 0;
 }
