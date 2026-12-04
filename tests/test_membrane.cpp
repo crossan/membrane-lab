@@ -1,7 +1,7 @@
 // Plain tests with no framework: each check prints a line and the exit code
 // reports failure. Run with `ctest` or directly.
 
-#include "membrane/CircularMembrane.h"
+#include "membrane/Drum.h"
 
 #include <atomic>
 #include <cmath>
@@ -29,6 +29,15 @@ void check(bool ok, const char* name, double value) {
     std::printf("%s  %-48s %.6g\n", ok ? "PASS" : "FAIL", name, value);
     if (!ok) ++failures;
 }
+
+// A membrane and the scene that strikes it.
+template <typename T>
+struct Rig {
+    membrane::CircularMembrane<T> head;
+    membrane::Drum<T> drum;
+    explicit Rig(const membrane::MembraneParams& p) : head(p), drum(head) {}
+    Rig(const Rig&) = delete;
+};
 
 membrane::MembraneParams smallDrum() {
     membrane::MembraneParams p;
@@ -128,7 +137,8 @@ void malletEnergyIsConserved() {
         p.t60 = 0.0;
         p.hfDamping = 0.0;
         p.bendingStiffness = kappa;
-        membrane::CircularMembrane<double> d(p);
+        Rig<double> rig(p);
+        auto& d = rig.drum;
         d.hitMallet(0.3, -0.2, 3.0);
         d.step();
         const double e0 = d.totalEnergy();
@@ -148,7 +158,8 @@ void malletLossyEnergyNeverIncreases() {
     auto p = smallDrum();
     p.t60 = 0.8;
     p.hfDamping = 0.005;
-    membrane::CircularMembrane<double> d(p);
+    Rig<double> rig(p);
+    auto& d = rig.drum;
     d.hitMallet(-0.1, 0.5, 4.0);
     d.step();
     double prev = d.totalEnergy(), worstRise = 0.0;
@@ -169,7 +180,8 @@ void malletOnRigidWallMatchesTheory() {
     auto p = smallDrum();
     p.t60 = 0.0;
     p.density = 1e7;
-    membrane::CircularMembrane<double> d(p);
+    Rig<double> rig(p);
+    auto& d = rig.drum;
     membrane::MalletParams m;
     m.exponent = 1.0;
     m.stiffness = 1e5;
@@ -191,7 +203,7 @@ void malletOnRigidWallMatchesTheory() {
 }
 
 // Mean squared slope over mean square: grows with the energy in high partials.
-double brightness(membrane::CircularMembrane<double>& d, int len) {
+double brightness(membrane::Drum<double>& d, int len) {
     double y0 = d.step(), slope = 0.0, power = 0.0;
     for (int n = 0; n < len; ++n) {
         const double y = d.step();
@@ -208,10 +220,10 @@ void harderHitIsBrighter() {
     auto p = smallDrum();
     p.t60 = 1.0;
     p.hfDamping = 0.001;
-    membrane::CircularMembrane<double> soft(p), hard(p);
-    soft.hitMallet(0.4, 0.0, 0.5);
-    hard.hitMallet(0.4, 0.0, 5.0);
-    const double ratio = brightness(hard, 4800) / brightness(soft, 4800);
+    Rig<double> soft(p), hard(p);
+    soft.drum.hitMallet(0.4, 0.0, 0.5);
+    hard.drum.hitMallet(0.4, 0.0, 5.0);
+    const double ratio = brightness(hard.drum, 4800) / brightness(soft.drum, 4800);
     check(ratio > 1.5, "5 m/s hit brighter than 0.5 m/s (ratio)", ratio);
 }
 
@@ -219,7 +231,8 @@ void harderHitIsBrighter() {
 void malletFloatStaysStable() {
     auto p = smallDrum();
     p.t60 = 0.0;
-    membrane::CircularMembrane<float> d(p);
+    Rig<float> rig(p);
+    auto& d = rig.drum;
     membrane::MalletParams m;
     m.stiffness = 1e11;
     d.hitMallet(0.6, 0.3, 10.0, m);
@@ -388,6 +401,8 @@ void realTimePathDoesNotAllocate() {
     big.bendingStiffness = 0.2;
     membrane::CircularMembrane<float> d(big);
     d.reserve(membrane::CircularMembrane<float>::gridSideFor(big));
+    membrane::Drum<float> drum(d);
+    drum.reserve(membrane::CircularMembrane<float>::gridSideFor(big));
 
     auto small = smallDrum();
     small.hfDamping = 0.002;
@@ -396,13 +411,14 @@ void realTimePathDoesNotAllocate() {
     const long before = g_allocations.load();
     for (int round = 0; round < 3; ++round) {
         d.configure(round == 1 ? small : big);
-        d.hitMallet(0.3, 0.1, 2.0);
-        for (int n = 0; n < 2000; ++n) d.step();
+        drum.setHead(d); // a new grid: patches on the old one are gone
+        drum.hitMallet(0.3, 0.1, 2.0);
+        for (int n = 0; n < 2000; ++n) drum.step();
         d.setT60(0.5);
-        d.hitMallet(-0.6, 0.2, 4.0, wide);
+        drum.hitMallet(-0.6, 0.2, 4.0, wide);
         d.strike(0.1, 0.1);
-        for (int n = 0; n < 2000; ++n) d.step();
-        d.reset();
+        for (int n = 0; n < 2000; ++n) drum.step();
+        drum.reset();
     }
     const long made = g_allocations.load() - before;
     check(made == 0, "no allocations after reserve() (count)", static_cast<double>(made));
@@ -418,10 +434,11 @@ void setT60MatchesConfigure() {
     q.t60 = 3.0;
     membrane::CircularMembrane<double> b(q);
     b.setT60(0.4);
-    a.hitMallet(0.2, 0.0, 2.0);
-    b.hitMallet(0.2, 0.0, 2.0);
+    membrane::Drum<double> da(a), db(b);
+    da.hitMallet(0.2, 0.0, 2.0);
+    db.hitMallet(0.2, 0.0, 2.0);
     double worst = 0.0;
-    for (int n = 0; n < 5000; ++n) worst = std::max(worst, std::fabs(a.step() - b.step()));
+    for (int n = 0; n < 5000; ++n) worst = std::max(worst, std::fabs(da.step() - db.step()));
     check(worst == 0.0, "setT60 matches configure (max sample difference)", worst);
 }
 
@@ -443,9 +460,10 @@ void tinyGridsStayStable() {
                 // One cell across has no point inside the circle, so nothing is
                 // updated and the limit does not apply; any drum with points obeys it.
                 if (d.interiorPoints() > 0) worstCourant = std::max(worstCourant, d.courant());
-                d.hitMallet(0.4, 0.0, 5.0);
+                membrane::Drum<float> drum(d);
+                drum.hitMallet(0.4, 0.0, 5.0);
                 d.strike(0.0, 0.0, 0.05);
-                for (int n = 0; n < int(rate) * 2; ++n) finite = finite && std::isfinite(d.step());
+                for (int n = 0; n < int(rate) * 2; ++n) finite = finite && std::isfinite(drum.step());
             }
         }
     }
@@ -469,19 +487,21 @@ void retuneKeepsTheGrid() {
     a.configure(p2, cells);
     b.configure(p1, cells);
     const bool ok = b.retune(p2);
-    a.hitMallet(0.3, 0.1, 2.0);
-    b.hitMallet(0.3, 0.1, 2.0);
+    membrane::Drum<double> da(a), db(b);
+    da.hitMallet(0.3, 0.1, 2.0);
+    db.hitMallet(0.3, 0.1, 2.0);
     double worst = 0.0;
-    for (int n = 0; n < 4000; ++n) worst = std::max(worst, std::fabs(a.step() - b.step()));
+    for (int n = 0; n < 4000; ++n) worst = std::max(worst, std::fabs(da.step() - db.step()));
     check(ok && worst == 0.0, "retune matches configure on the same grid (max difference)", worst);
 
     membrane::CircularMembrane<double> c(p1), d(p1);
-    c.hitMallet(0.3, 0.1, 2.0);
-    d.hitMallet(0.3, 0.1, 2.0);
-    for (int n = 0; n < 1000; ++n) { c.step(); d.step(); }
-    d.retune(p1);
+    membrane::Drum<double> dc(c), dd(d);
+    dc.hitMallet(0.3, 0.1, 2.0);
+    dd.hitMallet(0.3, 0.1, 2.0);
+    for (int n = 0; n < 1000; ++n) { dc.step(); dd.step(); }
+    d.retune(p1); // mid-contact: the mallet carries on, its patch is on the same grid
     worst = 0.0;
-    for (int n = 0; n < 4000; ++n) worst = std::max(worst, std::fabs(c.step() - d.step()));
+    for (int n = 0; n < 4000; ++n) worst = std::max(worst, std::fabs(dc.step() - dd.step()));
     check(worst == 0.0, "retune to the same settings mid-ring changes nothing", worst);
 
     auto tooFast = p1;
@@ -503,12 +523,13 @@ void resampleCarriesTheRing() {
     auto p = smallDrum();
     p.t60 = 2.0;
     membrane::CircularMembrane<double> a(p), b(p);
-    a.hitMallet(0.3, 0.1, 2.0);
-    for (int n = 0; n < 2000; ++n) a.step();
+    membrane::Drum<double> da(a);
+    da.hitMallet(0.3, 0.1, 2.0);
+    for (int n = 0; n < 2000; ++n) da.step();
     b.resampleFrom(a);
     double worst = 0.0;
-    for (int n = 0; n < 4000; ++n) worst = std::max(worst, std::fabs(a.step() - b.step()));
-    check(!a.malletActive() && worst == 0.0, "resample onto the same grid is exact (max difference)", worst);
+    for (int n = 0; n < 4000; ++n) worst = std::max(worst, std::fabs(da.step() - b.step()));
+    check(!da.malletActive() && worst == 0.0, "resample onto the same grid is exact (max difference)", worst);
 
     // Same head, a coarser grid: energy is about the same.
     const int cells = membrane::CircularMembrane<double>::cellsFor(p);

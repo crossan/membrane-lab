@@ -26,19 +26,12 @@
 // just outside (where it is not zero), which makes the edge clamped for bending
 // too: the head cannot pivot about the rim.
 //
-// A felt mallet (hitMallet) is a mass M on a nonlinear spring. The force is
-// Hertz's law, F = K [eta]_+^alpha, where eta = z - <J, u> is how far the mallet
-// position z has pressed into the membrane, averaged over the contact patch J.
-// It pushes the membrane (+k^2 J F / rho on the right-hand side above) and slows
-// the mallet (M (z[n+1] - 2 z[n] + z[n-1]) = -k^2 F). F uses the energy-
-// conserving form of Bilbao (2009, sec. 4.2.2):
-//
-//   F = (Phi(eta[n+1]) - Phi(eta[n-1])) / (eta[n+1] - eta[n-1]),
-//   Phi(eta) = K / (alpha + 1) [eta]_+^(alpha + 1)
-//
-// so membrane + mallet + felt energy is conserved exactly when lossless, and a
-// stiff felt cannot make the scheme unstable. It is implicit in eta[n+1] only
-// through one scalar, solved with a safeguarded Newton iteration each sample.
+// Other objects (a mallet, and later marbles, bows, actuators, air) couple to
+// the membrane through patches: weights J over a few points, summing to 1. A
+// force F on a patch adds +k^2 J F / rho to the right-hand side above. Each
+// step is split so the forces can be solved in between: beginStep() writes
+// u[n+1] without them, the connections read it (average) and push forces
+// into it (push), and endStep() advances time. See Drum.h.
 
 #include <algorithm>
 #include <cmath>
@@ -66,15 +59,6 @@ inline double bendingStiffnessOf(double youngsModulus, double thickness, double 
     const double d = youngsModulus * thickness * thickness * thickness / (12.0 * (1.0 - poissonRatio * poissonRatio));
     return std::sqrt(d / density);
 }
-
-// A felt mallet, for CircularMembrane::hitMallet.
-struct MalletParams {
-    double mass = 0.01;       // kg
-    double stiffness = 1e8;   // K, N/m^alpha: harder felt = higher. Much above 1e9 the felt
-                              // is far stiffer than the head and hit speed stops changing the tone
-    double exponent = 2.5;    // alpha: about 2-3 for felt, 1.5 for a hard sphere (Hertz)
-    double width = 0.015;     // m, diameter of the contact patch on the head
-};
 
 // Lowest mode (0,1) of an ideal clamped circular membrane: j01 * c / (2 pi a).
 inline double idealFundamental(double radius, double waveSpeed) {
@@ -108,14 +92,12 @@ public:
     static std::size_t gridSideFor(const MembraneParams& p) { return static_cast<std::size_t>(cellsFor(p)) + 3; }
 
     // Allocate every buffer for grids up to maxSide points on a side. After
-    // this, configure() with gridSideFor(p) <= maxSide, hitMallet(), strike()
+    // this, configure() with gridSideFor(p) <= maxSide, retune(), strike()
     // and step() never allocate, so they are safe on a real-time thread.
     void reserve(std::size_t maxSide) {
         const std::size_t total = maxSide * maxSide;
         for (auto* g : {&u_, &u1_, &u2_, &lapU_}) g->reserve(total);
         for (auto* v : {&rowBegin_, &rowEnd_, &lapBegin_, &lapEnd_}) v->reserve(maxSide);
-        mallet_.idx.reserve(total); // a patch can never be bigger than the grid
-        mallet_.w.reserve(total);
     }
 
     // Build the grid for p, at rest: the finest grid the stability limit allows.
@@ -175,7 +157,6 @@ public:
             }
             if (begin < end) { lapBegin_[j] = begin; lapEnd_[j] = end; }
         }
-        mallet_.clear();
         setPickup(0.3, 0.2);
     }
 
@@ -202,7 +183,9 @@ public:
     // last two steps, sampled from `src` at the same place on the head (in
     // units of the radius), bilinearly. Both may have any grid; the shape of
     // the motion carries over and its pitch follows this membrane's size and
-    // tension. Any mallet is dropped. Allocates nothing after reserve().
+    // tension. Patches on this membrane (Drum.h) are no longer valid after a
+    // configure(), so anything attached must be attached again. Allocates
+    // nothing after reserve().
     void resampleFrom(const CircularMembrane& src) {
         if (&src == this) return;
         const double centre = 0.5 * static_cast<double>(n_ - 1);
@@ -228,7 +211,6 @@ public:
                 u1_[c] = sample(src.u1_);
             }
         }
-        mallet_.clear();
     }
 
     // Overall decay time in seconds (0 = no frequency-independent loss). Safe
@@ -238,10 +220,6 @@ public:
         const double sigma0 = t60 > 0 ? 6.0 * std::log(10.0) / t60 : 0.0;
         invDenom_ = static_cast<T>(1.0 / (1.0 + sigma0 * k_));
         prevCoeff_ = static_cast<T>(1.0 - sigma0 * k_);
-        if (!mallet_.idx.empty()) { // the mallet's force passes through the same 1 / (1 + sigma0 k)
-            mallet_.forceToU = k_ * k_ * static_cast<double>(invDenom_) / (params_.density * h_ * h_);
-            mallet_.compliance = mallet_.forceToU * mallet_.sumW2 + mallet_.forceToZ;
-        }
     }
 
     // Excite the membrane with a raised-cosine velocity bump.
@@ -266,23 +244,37 @@ public:
         }
     }
 
-    // Hit the membrane with a felt mallet arriving at `velocity` m/s (positive
-    // pushes the head the same way as strike()). x, y are in units of the radius.
-    // The mallet starts just touching the head; it is dropped once it bounces
-    // clear, as if the player lifts the stick, so it cannot hit twice.
-    void hitMallet(double x, double y, double velocity, const MalletParams& m = MalletParams{}) {
-        if (m.mass <= 0 || m.stiffness <= 0 || m.exponent < 1 || m.width <= 0)
-            throw std::invalid_argument("invalid mallet parameters");
-        if (interior_ == 0) { mallet_.clear(); return; } // no head to hit
+    // Where another object touches the membrane: grid points and weights
+    // summing to 1. The buffers are the owner's, reserved by it (a patch can
+    // never have more points than the grid), so placing one allocates nothing.
+    // Valid for this grid (and after retune(), which keeps it), not after
+    // configure().
+    struct Patch {
+        std::vector<std::size_t> idx;
+        std::vector<double> w;
+        double sumW2 = 0; // sum of w^2
 
-        // Contact patch: raised-cosine weights over interior points, summing to 1.
-        // Reuses the patch buffers, so it allocates nothing after reserve().
-        MalletState& s = mallet_;
+        void reserve(std::size_t points) {
+            idx.reserve(points);
+            w.reserve(points);
+        }
+        void clear() {
+            idx.clear();
+            w.clear();
+            sumW2 = 0;
+        }
+        bool empty() const { return idx.empty(); }
+    };
+
+    // A raised-cosine patch `width` metres across, centred at x, y in units of
+    // the radius. Narrower than the grid, it is the nearest point. On a drum
+    // with no points inside, it is empty.
+    void makePatch(double x, double y, double width, Patch& s) const {
         s.clear();
-        s.params = m;
+        if (interior_ == 0) return;
         const double centre = 0.5 * static_cast<double>(n_ - 1);
         const double sx = x * params_.radius, sy = y * params_.radius;
-        const double halfWidth = 0.5 * m.width;
+        const double halfWidth = 0.5 * width;
         constexpr double pi = 3.141592653589793;
         double sum = 0.0, nearest = 1e300;
         std::size_t nearestIdx = 0;
@@ -312,7 +304,7 @@ public:
             }
         }
         if (s.idx.empty()) { // patch narrower than the grid: use the nearest point
-            if (nearest == 1e300) { // the box around the hit holds no interior point: search the lot
+            if (nearest == 1e300) { // the box around the patch holds no interior point: search the lot
                 for (std::size_t j = 0; j < n_; ++j)
                     for (std::size_t i = rowBegin_[j]; i < rowEnd_[j]; ++i) {
                         const double r = std::hypot((static_cast<double>(i) - centre) * h_ - sx,
@@ -327,20 +319,35 @@ public:
         double ww = 0.0;
         for (double& w : s.w) { w /= sum; ww += w * w; }
         s.sumW2 = ww;
-
-        // u[n+1] gains forceToU * w_l * F at each patch point (J = w / h^2,
-        // divided by rho, times k^2, then by (1 + sigma0 k) like every term).
-        s.forceToU = k_ * k_ * static_cast<double>(invDenom_) / (params_.density * h_ * h_);
-        s.forceToZ = k_ * k_ / m.mass;
-        s.compliance = s.forceToU * ww + s.forceToZ;
-
-        // Just touching now (eta[n] = 0), moving at `velocity`.
-        s.z = average(s, u_);
-        s.zPrev = s.z - k_ * velocity;
-        s.eta = 0.0;
-        s.etaPrev = s.zPrev - average(s, u1_);
-        s.active = true;
     }
+
+    // Which time step a patch reads: u[n] and u[n-1] as endStep() left them,
+    // or u[n+1] between beginStep() and endStep().
+    enum class When { Now, Before, Next };
+
+    // Weighted average displacement over a patch, <J, u>.
+    double average(const Patch& s, When when) const {
+        const std::vector<T>& g = when == When::Now ? u_ : when == When::Before ? u1_ : u2_;
+        double a = 0.0;
+        for (std::size_t l = 0; l < s.idx.size(); ++l) a += s.w[l] * static_cast<double>(g[s.idx[l]]);
+        return a;
+    }
+
+    // How far u[n+1] moves, per unit weight, for a force of 1 N on a patch:
+    // k^2 / (rho h^2), through the same 1 / (1 + sigma0 k) as every term.
+    double forceToDisplacement() const {
+        return k_ * k_ * static_cast<double>(invDenom_) / (params_.density * h_ * h_);
+    }
+
+    // Between beginStep() and endStep(): add a force (N, positive pushes the
+    // head the same way as strike()) spread over a patch to u[n+1].
+    // `forceToU` is forceToDisplacement(), passed in so a solver can reuse it.
+    void push(const Patch& s, double force, double forceToU) {
+        for (std::size_t l = 0; l < s.idx.size(); ++l)
+            u2_[s.idx[l]] += static_cast<T>(forceToU * s.w[l] * force);
+    }
+
+    double timeStep() const { return k_; }
 
     // A place to listen on the head: grid indices and bilinear weights. Valid
     // for this grid (and after retune(), which keeps it), not after configure().
@@ -378,8 +385,16 @@ public:
         return (a * (T(1) - p.fy) + b * p.fy) * static_cast<T>(params_.sampleRate);
     }
 
-    // Advance one sample. Returns the membrane velocity at the pickup, in m/s.
+    // Advance one sample with nothing attached. Returns the membrane velocity
+    // at the pickup, in m/s.
     T step() {
+        beginStep();
+        return endStep();
+    }
+
+    // First half of a step: u[n+1] without external forces, into the next
+    // buffer. Forces go in with push() before endStep().
+    void beginStep() {
         // Without high-frequency damping the L(u[n-1]) term is multiplied by
         // zero, so a loop that skips it gives the same samples with about 40%
         // fewer instructions.
@@ -390,12 +405,14 @@ public:
         } else {
             if (damped) updateGrid<true, false>(); else updateGrid<false, false>();
         }
-        if (mallet_.active) applyMallet();
+    }
 
+    // Second half: u[n+1] becomes the current step. Returns the membrane
+    // velocity at the pickup, in m/s.
+    T endStep() {
         // rotate: u[n-1] <- u[n], u[n] <- u[n+1]
         std::swap(u1_, u_);
         std::swap(u_, u2_);
-
         return pickupVelocity();
     }
 
@@ -440,27 +457,10 @@ public:
         return area * (0.5 * kinetic + 0.5 * c2 * potential / (h_ * h_) + 0.5 * kappa2 * bending / (h_ * h_ * h_ * h_));
     }
 
-    // Energy of the mallet and its felt, on the same time grid as energy():
-    // kinetic between z[n] and z[n+1], and the felt potential averaged over
-    // eta[n] and eta[n+1]. Kept, unchanged, after the mallet is dropped.
-    double malletEnergy() const {
-        const MalletState& s = mallet_;
-        if (s.idx.empty()) return 0.0;
-        const double v = (s.z - s.zPrev) / k_;
-        return 0.5 * s.params.mass * v * v + 0.5 * (feltPotential(s.eta) + feltPotential(s.etaPrev));
-    }
-
-    // Membrane (energy() is per unit density) plus mallet, in joules.
-    double totalEnergy() const { return params_.density * energy() + malletEnergy(); }
-
-    bool malletInContact() const { return mallet_.active && mallet_.eta > 0.0; }
-    bool malletActive() const { return mallet_.active; }
-
     void reset() {
         std::fill(u_.begin(), u_.end(), T(0));
         std::fill(u1_.begin(), u1_.end(), T(0));
         std::fill(u2_.begin(), u2_.end(), T(0));
-        mallet_.clear();
     }
 
     std::size_t gridSize() const { return n_; }
@@ -481,110 +481,10 @@ private:
     void setCoefficients() {
         const double lambda = params_.waveSpeed * k_ / h_;
         lambda2_ = static_cast<T>(lambda * lambda);
-        setT60(params_.t60); // also the mallet's, which depend on h
+        setT60(params_.t60);
         s1_ = static_cast<T>(2.0 * params_.hfDamping * k_ / (h_ * h_));
         const double kappa = params_.bendingStiffness;
         mu2_ = static_cast<T>(kappa * kappa * k_ * k_ / (h_ * h_ * h_ * h_));
-    }
-
-    struct MalletState {
-        bool active = false;
-        MalletParams params;
-        std::vector<std::size_t> idx; // contact patch points
-        std::vector<double> w;        // their weights, summing to 1
-        double sumW2 = 0;             // sum of w^2
-        double forceToU = 0, forceToZ = 0, compliance = 0;
-        double z = 0, zPrev = 0;      // mallet position at n, n-1 (m)
-        double eta = 0, etaPrev = 0;  // felt compression at n, n-1 (m)
-
-        // Back to no mallet, keeping the buffers' capacity.
-        void clear() {
-            active = false;
-            idx.clear();
-            w.clear();
-            sumW2 = forceToU = forceToZ = compliance = 0;
-            z = zPrev = eta = etaPrev = 0;
-        }
-    };
-
-    double average(const MalletState& s, const std::vector<T>& g) const {
-        double a = 0.0;
-        for (std::size_t l = 0; l < s.idx.size(); ++l) a += s.w[l] * static_cast<double>(g[s.idx[l]]);
-        return a;
-    }
-
-    double feltPotential(double eta) const {
-        if (eta <= 0.0) return 0.0;
-        const MalletParams& m = mallet_.params;
-        return m.stiffness / (m.exponent + 1.0) * std::pow(eta, m.exponent + 1.0);
-    }
-    double feltForce(double eta) const { // Phi'(eta)
-        if (eta <= 0.0) return 0.0;
-        const MalletParams& m = mallet_.params;
-        return m.stiffness * std::pow(eta, m.exponent);
-    }
-    double feltStiffness(double eta) const { // Phi''(eta)
-        if (eta <= 0.0) return 0.0;
-        const MalletParams& m = mallet_.params;
-        return m.stiffness * m.exponent * std::pow(eta, m.exponent - 1.0);
-    }
-
-    // u2_ holds u[n+1] without the mallet force. Solve for the force, add it to
-    // the membrane, move the mallet.
-    void applyMallet() {
-        MalletState& s = mallet_;
-        const double e0 = s.etaPrev;                  // eta[n-1]
-        const double zFree = 2.0 * s.z - s.zPrev;     // z[n+1] with no force
-        const double target = zFree - average(s, u2_) - e0;
-
-        // With r = eta[n+1] - eta[n-1], the update is G(r) = 0, where
-        //   G(r) = r + compliance * F(r) - target,  F(r) = (Phi(e0 + r) - Phi(e0)) / r.
-        // Phi is convex, so F rises with r and G has exactly one root.
-        const double phi0 = feltPotential(e0);
-        auto secant = [&](double r, double& slope) {
-            if (std::fabs(r) < 1e-15) {
-                slope = 0.5 * feltStiffness(e0);
-                return feltForce(e0);
-            }
-            const double f = (feltPotential(e0 + r) - phi0) / r;
-            slope = (feltForce(e0 + r) - f) / r;
-            return f;
-        };
-        double slope = 0.0;
-        double r = target, force = secant(r, slope);
-        if (force > 0.0) {
-            // G(target) = compliance * F >= 0, so the root is at or below target.
-            // Step down until G <= 0 to bracket it, then Newton with bisection.
-            double hi = target, lo = target, step = std::max(std::fabs(target), 1e-9);
-            for (int i = 0; i < 200; ++i) {
-                lo = hi - step;
-                double sl;
-                if (lo + s.compliance * secant(lo, sl) - target <= 0.0) break;
-                step *= 2.0;
-            }
-            r = 0.5 * (lo + hi);
-            for (int it = 0; it < 100; ++it) {
-                force = secant(r, slope);
-                const double g = r + s.compliance * force - target;
-                if (g > 0.0) hi = r; else lo = r;
-                if (hi - lo <= 1e-15 * std::max(1.0, std::fabs(r)) || g == 0.0) break;
-                double next = r - g / (1.0 + s.compliance * slope);
-                if (!(next > lo && next < hi)) next = 0.5 * (lo + hi);
-                r = next;
-            }
-            force = secant(r, slope);
-        }
-
-        for (std::size_t l = 0; l < s.idx.size(); ++l)
-            u2_[s.idx[l]] += static_cast<T>(s.forceToU * s.w[l] * force);
-
-        s.zPrev = s.z;
-        s.z = zFree - s.forceToZ * force;
-        s.etaPrev = s.eta;
-        s.eta = e0 + r;
-
-        // Clear of the head and moving away: the player lifts the stick.
-        if (s.eta < 0.0 && s.eta < s.etaPrev) s.active = false;
     }
 
     // One time step over every point inside the drum, writing u[n+1] into u2_.
@@ -646,7 +546,6 @@ private:
     std::vector<std::size_t> rowBegin_, rowEnd_;
     std::vector<T> lapU_;                         // L(u[n]), only with stiffness
     std::vector<std::size_t> lapBegin_, lapEnd_;  // where L(u) can be non-zero
-    MalletState mallet_;
     Pickup pickup_;
 };
 

@@ -14,7 +14,7 @@
 // Threads: activate() allocates and belongs on the main thread. Everything
 // else is for the audio thread and never allocates.
 
-#include "membrane/CircularMembrane.h"
+#include "membrane/Drum.h"
 
 #include <algorithm>
 #include <cmath>
@@ -93,12 +93,15 @@ public:
         }
         live_ = 0;
         heads_[live_]->configure(p, wantedCells(p));
+        scene_ = std::make_unique<Drum<float>>(*heads_[live_]);
+        scene_->reserve(maxSide);
         applyPickup();
         gridPending_ = false;
         asleep_ = true;
     }
 
     void deactivate() {
+        scene_.reset();
         for (auto& head : heads_) head.reset();
         gridPending_ = false;
     }
@@ -135,20 +138,20 @@ public:
         m.stiffness = std::pow(10.0, values_[kHardness]);
         m.mass = values_[kMalletMass] * 1e-3;
         const double speed = values_[kHitSpeed] * std::max(velocity, 0.02);
-        live().hitMallet(values_[kStrike], 0.0, speed, m);
+        scene_->hitMallet(values_[kStrike], 0.0, speed, m);
         quietSamples_ = 0;
         asleep_ = false;
     }
 
     // Audio thread. Silence the head at once (a choke group, or a stop).
     void choke() {
-        if (active()) live().reset();
+        if (active()) scene_->reset();
         asleep_ = true;
     }
 
     // Audio thread. Left and right from two pickups on the head.
     void render(float* left, float* right, uint32_t frames) {
-        if (active() && gridPending_ && !live().malletActive()) updateGrid(false);
+        if (active() && gridPending_ && !scene_->malletActive()) updateGrid(false);
         if (!active() || asleep_) {
             std::fill(left, left + frames, 0.0f);
             std::fill(right, right + frames, 0.0f);
@@ -158,7 +161,7 @@ public:
         const float gain = static_cast<float>(kOutputScale * std::pow(10.0, values_[kGain] / 20.0));
         float peak = 0.0f;
         for (uint32_t n = 0; n < frames; ++n) {
-            const float l = drum.step() * gain;
+            const float l = scene_->step() * gain;
             const float r = drum.velocityAt(right_) * gain;
             left[n] = l;
             right[n] = r;
@@ -166,10 +169,10 @@ public:
         }
         // Once the mallet has gone and the head is below -120 dBFS for a
         // quarter of a second, stop computing until the next hit.
-        if (!drum.malletActive() && peak < 1e-6f) {
+        if (!scene_->malletActive() && peak < 1e-6f) {
             quietSamples_ += frames;
             if (quietSamples_ > 0.25 * sampleRate_) {
-                drum.reset();
+                scene_->reset();
                 asleep_ = true;
             }
         } else {
@@ -237,7 +240,7 @@ private:
             gridPending_ = false;
             return;
         }
-        if (!force && old.malletActive()) {
+        if (!force && scene_->malletActive()) {
             gridPending_ = true;
             return;
         }
@@ -245,6 +248,7 @@ private:
         next.configure(p, cells);
         if (!asleep_) next.resampleFrom(old);
         live_ = 1 - live_;
+        scene_->setHead(live()); // the mallet, if any, was on the old grid
         applyPickup();
         gridPending_ = false;
     }
@@ -264,6 +268,7 @@ private:
     double values_[kParamCount] = {};
     double sampleRate_ = 48000.0;
     std::unique_ptr<CircularMembrane<float>> heads_[2]; // the live one and a spare for grid changes
+    std::unique_ptr<Drum<float>> scene_;                 // the live head and the mallet
     int live_ = 0;
     CircularMembrane<float>::Pickup right_; // on the live head; the left one is the head's own
     bool gridPending_ = false;

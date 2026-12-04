@@ -4,7 +4,7 @@
 //                   --hf 0.002 --strike 0.4 0 --pickup 0.3 0.2 --seconds 3
 //   membrane-render --out hit.wav --mallet 3 --mallet-mass 0.01 --mallet-k 1e8
 
-#include "membrane/CircularMembrane.h"
+#include "membrane/Drum.h"
 #include "membrane/WavWriter.h"
 
 #include <chrono>
@@ -75,13 +75,14 @@ int main(int argc, char** argv) {
         else { usage(); return k == "--help" || k == "-h" ? 0 : 1; }
     }
 
-    membrane::CircularMembrane<float> drum(p);
-    drum.setPickup(px, py);
+    membrane::CircularMembrane<float> head(p);
+    head.setPickup(px, py);
+    membrane::Drum<float> drum(head);
     if (malletSpeed > 0.0) {
         if (width > 0.0) mallet.width = width;
         drum.hitMallet(sx, sy, malletSpeed, mallet);
     } else {
-        drum.strike(sx, sy, width > 0.0 ? width : 0.02);
+        head.strike(sx, sy, width > 0.0 ? width : 0.02);
     }
 
     const auto frames = static_cast<std::size_t>(seconds * p.sampleRate);
@@ -93,10 +94,10 @@ int main(int argc, char** argv) {
     const double elapsed = std::chrono::duration<double>(t1 - t0).count();
 
     // Only points inside the drum are updated, so count those.
-    const double updates = double(drum.interiorPoints()) * double(frames);
+    const double updates = double(head.interiorPoints()) * double(frames);
     std::printf("grid %zu x %zu, %zu points inside the drum, h = %.2f mm, Courant %.4f\n",
-                drum.gridSize(), drum.gridSize(), drum.interiorPoints(), drum.gridSpacing() * 1000.0,
-                drum.courant());
+                head.gridSize(), head.gridSize(), head.interiorPoints(), head.gridSpacing() * 1000.0,
+                head.courant());
     std::printf("ideal fundamental %.1f Hz\n", membrane::idealFundamental(p.radius, p.waveSpeed));
     std::printf("rendered %.2f s of audio in %.3f s (%.1fx real time, %.2f ns per point per sample)\n",
                 seconds, elapsed, seconds / elapsed, elapsed * 1e9 / updates);

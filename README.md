@@ -12,7 +12,7 @@ Project Plan". This repository covers **Phase 0** (Python sketch), **Phase 1**
 | Path | What it is |
 | --- | --- |
 | `python/membrane_sketch.py` | Phase 0: the FDTD membrane in NumPy, for quick experiments |
-| `dsp/include/membrane/` | Phase 1: header-only C++ DSP core (`CircularMembrane.h`), shared by every target |
+| `dsp/include/membrane/` | Header-only C++ DSP core, shared by every target: the membrane (`CircularMembrane.h`) and the objects and connections attached to it (`Drum.h`) |
 | `render/` | `membrane-render`, a command-line tool that strikes the membrane and writes a WAV |
 | `tests/` | Energy, stability and pitch tests for the DSP core |
 | `plugin/` | Phase 2: `Membrane.clap`, the real-time plugin (see [plugin/README.md](plugin/README.md)) |
@@ -72,13 +72,21 @@ equation with two loss terms and optional bending stiffness (Bilbao,
   0.28, and these raise the two lowest modes by under 2.5%. The edge is clamped
   for bending too (the head cannot pivot about the rim). Stiffness coarsens
   the grid the sample rate allows, so the staircase edge reads a little flatter.
-- `hitMallet()` hits it with a felt mallet instead: a mass on a nonlinear
-  (Hertz) spring, `F = K·compression^α`, spread over a small contact patch.
+- `Drum::hitMallet()` (`Drum.h`) hits it with a felt mallet instead: a mass
+  on a nonlinear (Hertz) spring, `F = K·compression^α`, spread over a small contact patch.
   The felt stiffens as it compresses, so harder hits are shorter and brighter.
   The contact force uses Bilbao's energy-conserving form (one scalar Newton
   solve per sample, no cost per grid point), so a stiff felt cannot make the
   scheme unstable. A force needs the head's mass, so `MembraneParams` has a
   `density` (default 0.26 kg/m², about a 0.19 mm Mylar head).
+- Objects and connections (`Drum.h`): the mallet is a `PointMass` joined to a
+  patch of the membrane by a `HertzContact`. `Drum` is the scene. Each sample
+  the membrane writes its next step without external forces
+  (`beginStep()`), each connection solves its force and pushes both sides,
+  and the membrane advances (`endStep()`). Every connection either conserves
+  energy or only removes it, so the energy tests cover whole scenes. The
+  membrane itself knows nothing of mallets; it offers patches (`makePatch`,
+  `average`, `push`).
 
 The tests check that the lossless scheme conserves its discrete energy to
 rounding error, that loss only ever removes energy, that float stays stable
@@ -139,7 +147,7 @@ bow or actuator), objects on the head, and a body. Free patching can wait for
 a GUI.
 
 - [x] Stereo: two pickups, Pickup Spread apart and centred on Pickup Angle (parameter 14). Spread 0 is exact mono. Pickups mirrored about the strike line hear the same thing (within 6e-5), because the hit is symmetric about it. The default angle is now 90° with a 60° spread: left and right within 0.8 dB, correlation 0.42, peak −6.8 dBFS. Reading the second pickup costs one bilinear read per sample.
-- [ ] Refactor the mallet into objects and connections, with bit-identical output
+- [x] Refactor the mallet into objects and connections (`Drum.h`: `PointMass`, `HertzContact`, `Mallet`, `Drum`); the membrane keeps only its own physics plus patches and a split step. Float output is byte-identical: the render tool and a 3 s scripted engine run with hits, sweeps, grid swaps, pending grid changes and a choke, at 48 and 96 kHz. Double builds differ in the last bits (≤ 1e-11 of peak) only because clang fuses multiply-adds differently once the code moved between functions. With `-ffp-contract=off` or at `-O0` they are bit-identical too, so the arithmetic as written is unchanged.
 - [ ] Stretch (tension modulation): tension rises with how far the head is stretched, so hard hits start sharp and glide down. From none up to about what a Mylar head gives. Tension is one number for the whole head, so the energy-conserving form needs only a scalar solve per sample. The grid must be stable for the highest tension a hit can reach.
 - [ ] Note pitch → tension, single voice: a note retunes the ringing head (a legato note bends the previous ring), with a glide time. Pitch bend and MPE pitch work the same way.
 - [ ] Air cavity: the air under the head acts as a spring on its average displacement, which raises the lowest mode as in a kettledrum. Then a port, for a boom like a kick drum.
