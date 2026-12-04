@@ -39,7 +39,7 @@ ctest --test-dir build --output-on-failure
 ```
 
 The renderer prints the grid size, the ideal fundamental, and how fast it ran
-(times real time, and nanoseconds per grid point per sample). That last number
+(times real time, and nanoseconds per point inside the drum per sample). That last number
 is the one to watch as the code gets optimised: it tells you how big a drum fits
 in one core's budget.
 
@@ -67,9 +67,16 @@ at the stability limit, and that the fundamental lands within 2% of theory.
 
 ## Phase 1 to-do
 
-- [x] Drop the mask grid: update only each row's run of interior points (4 grid streams per step down to 3, and the ~21% of points outside the circle are skipped). Bit-identical output, 0.28 → 0.20–0.21 ns per point per sample on 103² and 406² grids.
+Timings marked † were taken before the renderer counted only points inside the
+drum: they divide by the whole square grid, so they read about 1.3× lower
+than the current figure for the same speed. Ratios between them still hold.
+
+- [x] Drop the mask grid: update only each row's run of interior points (4 grid streams per step down to 3, and the ~21% of points outside the circle are skipped). Bit-identical output, 0.28 → 0.20–0.21 ns† per point per sample on 103² and 406² grids, about 25% less time.
   - Tried first and rejected: caching the previous step's Laplacian. It cuts loads per point from 11 to 7, but the saved `u1` neighbour loads were L1 hits anyway, and the cache adds a grid read and a grid write (4 streams to 6). It came out ~18% *slower* on a 402² grid. Count streams, not loads.
-- [x] Measure ns per point per sample on the M5 Ultra, with and without `-DMEMBRANE_FAST_MATH=ON`. About 0.19–0.21 ns without it, flat from 53² to 675² grids. Fast math is 6% faster on the default 103² head and 2–3% on 406² and 675² (medians of 7 runs, `--hf 0.002`). Its output differs from the normal build by −84 to −90 dB of peak, and the tests still pass when built with it. Keep it **off** by default: the gain is small, and Phase 2 will want reproducible output and working NaN/inf checks, which `-ffast-math` lets the compiler remove.
+- [x] Measure ns per point per sample on the M5 Ultra, with and without `-DMEMBRANE_FAST_MATH=ON`. About 0.19–0.21 ns† without it, flat from 53² to 675² grids. Fast math is 6% faster on the default 103² head and 2–3% on 406² and 675² (medians of 7 runs, `--hf 0.002`). Its output differs from the normal build by −84 to −90 dB of peak, and the tests still pass when built with it. Keep it **off** by default: the gain is small, and Phase 2 will want reproducible output and working NaN/inf checks, which `-ffast-math` lets the compiler remove.
+- [x] Check the `step()` loop vectorises. It does: 4-wide NEON, 10 loads + 13 FP ops per 4 points, about 0.25–0.27 ns per point inside the drum. At that rate the vector units look close to full, so the next gains have to come from fewer instructions per point, not from less memory traffic.
+  - `__restrict` does nothing on macOS: `<sys/cdefs.h>`, pulled in by any standard header, defines it as nothing in C++. So clang adds an overlap check at the start of every row (about 40 instructions).
+  - Making restrict actually work (`__restrict__` on function parameters) removed those checks but came out 4–12% *slower*. Knowing the grids can't overlap, clang reuses the previous step's loaded vectors and builds the shifted neighbours with `ext` shuffles. Those shuffles compete for the vector units the loop is already short of, and they chain each step of the loop to the one before. With `-mllvm -enable-load-pre=false` it is 2% faster than now, which is the most this route can give. Getting that from source would mean writing the loop with explicit SIMD types. Not worth it for 2%.
 - [ ] Try a nonlinear (Hertzian) mallet instead of the velocity bump
 - [ ] Tune `t60` and `hfDamping` against a real tom recording
 - [ ] Add a stiffness term for thicker heads

@@ -71,7 +71,8 @@ int main(int argc, char** argv) {
     const auto t1 = std::chrono::steady_clock::now();
     const double elapsed = std::chrono::duration<double>(t1 - t0).count();
 
-    const double updates = double(drum.gridSize() - 2) * double(drum.gridSize() - 2) * double(frames);
+    // Only points inside the drum are updated, so count those.
+    const double updates = double(drum.interiorPoints()) * double(frames);
     std::printf("grid %zu x %zu, %zu points inside the drum, h = %.2f mm, Courant %.4f\n",
                 drum.gridSize(), drum.gridSize(), drum.interiorPoints(), drum.gridSpacing() * 1000.0,
                 drum.courant());
