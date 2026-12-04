@@ -69,7 +69,7 @@ at the stability limit, and that the fundamental lands within 2% of theory.
 
 - [x] Drop the mask grid: update only each row's run of interior points (4 grid streams per step down to 3, and the ~21% of points outside the circle are skipped). Bit-identical output, 0.28 → 0.20–0.21 ns per point per sample on 103² and 406² grids.
   - Tried first and rejected: caching the previous step's Laplacian. It cuts loads per point from 11 to 7, but the saved `u1` neighbour loads were L1 hits anyway, and the cache adds a grid read and a grid write (4 streams to 6). It came out ~18% *slower* on a 402² grid. Count streams, not loads.
-- [ ] Measure ns per point per sample on the M5 Ultra, with and without `-DMEMBRANE_FAST_MATH=ON`
+- [x] Measure ns per point per sample on the M5 Ultra, with and without `-DMEMBRANE_FAST_MATH=ON`. About 0.19–0.21 ns without it, flat from 53² to 675² grids. Fast math is 6% faster on the default 103² head and 2–3% on 406² and 675² (medians of 7 runs, `--hf 0.002`). Its output differs from the normal build by −84 to −90 dB of peak, and the tests still pass when built with it. Keep it **off** by default: the gain is small, and Phase 2 will want reproducible output and working NaN/inf checks, which `-ffast-math` lets the compiler remove.
 - [ ] Try a nonlinear (Hertzian) mallet instead of the velocity bump
 - [ ] Tune `t60` and `hfDamping` against a real tom recording
 - [ ] Add a stiffness term for thicker heads
