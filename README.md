@@ -4,8 +4,8 @@ A slow-burner project to build a physical-modelling membrane instrument (drums,
 plates, 2D vibrating surfaces) as a CLAP plugin for Bitwig on Apple Silicon.
 
 The project plan lives in the Claude Doc "Membrane Physical Modelling Plugin:
-Project Plan". This repository covers **Phase 0** (Python sketch) and **Phase 1**
-(offline C++ render) of that plan.
+Project Plan". This repository covers **Phase 0** (Python sketch), **Phase 1**
+(offline C++ render) and the start of **Phase 2** (the real-time CLAP plugin).
 
 ## Layout
 
@@ -15,7 +15,7 @@ Project Plan". This repository covers **Phase 0** (Python sketch) and **Phase 1*
 | `dsp/include/membrane/` | Phase 1: header-only C++ DSP core (`CircularMembrane.h`), shared by every target |
 | `render/` | `membrane-render`, a command-line tool that strikes the membrane and writes a WAV |
 | `tests/` | Energy, stability and pitch tests for the DSP core |
-| `plugin/` | Placeholder for Phase 2, the real-time CLAP plugin |
+| `plugin/` | Phase 2: `Membrane.clap`, the real-time plugin (see [plugin/README.md](plugin/README.md)) |
 
 ## Mac setup (Apple Silicon)
 
@@ -31,6 +31,7 @@ python3 -m pip install numpy matplotlib
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
+cmake --build build --target install-clap     # the plugin, into ~/Library/Audio/Plug-Ins/CLAP
 
 ./build/membrane-render --out drum.wav                       # 30 cm head, 3 s
 ./build/membrane-render --out tom.wav --radius 0.12 --speed 140 --t60 0.8 --hf 0.003
@@ -107,4 +108,10 @@ than the current figure for the same speed. Ratios between them still hold.
 - [ ] Tune `t60` and `hfDamping` against a real tom recording
 - [x] Bending stiffness for thicker heads, `bendingStiffness` and `--stiffness K`. Clamped for bending at the rim; stability is `h² ≥ a + √(a² + 16κ²k²)` with `a = c²k² + 4σ₁k`, checked tight (blows up just below it). With κ = 1 at 192 kHz, the (0,1) and (0,2) modes are 3.0% and 3.4% below clamped theory, and the error shrinks with a finer grid. The (0,2)/(0,1) stretch is within 0.4% of theory. Cost per point roughly doubles (a second Laplacian pass), but stiffness also coarsens the grid. On a 0.6 m head: κ = 0.11 takes 1.2× as long as κ = 0, and κ = 0.28 takes 0.6× as long. Non-stiff drums are bit-identical and no slower.
 
-Then Phase 2: wrap the same DSP core in a CLAP plugin (see `plugin/`).
+## Phase 2 to-do
+
+- [x] `Membrane.clap`: one drum per instance, mallet hit on note-on, 13 parameters, saved state, zero latency, nothing allocated on the audio thread, sleeps when silent. Tested with a minimal CLAP host in `tests/`.
+- [x] Run clap-validator on it: 34 passed, 9 skipped, 1 failed (inf at 1234.57 Hz, from a grid finer than the stability limit). Fixed in the core; the rerun gives 35 passed, 0 failed, 9 skipped
+- [ ] Load it in Bitwig and check the DSP meter against the CPU table in `plugin/README.md`
+- [ ] Rebuild the grid off the audio thread, so Size and Tension can be swept while the drum rings
+- [ ] Note pitch → tension, and per-voice modulation

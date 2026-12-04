@@ -3,9 +3,22 @@
 
 #include "membrane/CircularMembrane.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <new>
 #include <vector>
+
+// Count every heap allocation, so a test can check the real-time path makes none.
+static std::atomic<long> g_allocations{0};
+void* operator new(std::size_t n) {
+    ++g_allocations;
+    if (void* p = std::malloc(n ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 namespace {
 
@@ -365,6 +378,80 @@ void stiffModesMatchTheory() {
     check(ratioErr < 0.01, "stiff (0,2)/(0,1) stretch within 1% of theory", ratioErr);
 }
 
+// What the plugin relies on: after reserve(), reconfiguring (to any grid that
+// fits), hitting, changing decay and stepping never touch the heap.
+void realTimePathDoesNotAllocate() {
+    auto big = smallDrum();
+    big.radius = 0.2;
+    big.waveSpeed = 80.0;
+    big.bendingStiffness = 0.2;
+    membrane::CircularMembrane<float> d(big);
+    d.reserve(membrane::CircularMembrane<float>::gridSideFor(big));
+
+    auto small = smallDrum();
+    small.hfDamping = 0.002;
+    membrane::MalletParams wide;
+    wide.width = 0.05;
+    const long before = g_allocations.load();
+    for (int round = 0; round < 3; ++round) {
+        d.configure(round == 1 ? small : big);
+        d.hitMallet(0.3, 0.1, 2.0);
+        for (int n = 0; n < 2000; ++n) d.step();
+        d.setT60(0.5);
+        d.hitMallet(-0.6, 0.2, 4.0, wide);
+        d.strike(0.1, 0.1);
+        for (int n = 0; n < 2000; ++n) d.step();
+        d.reset();
+    }
+    const long made = g_allocations.load() - before;
+    check(made == 0, "no allocations after reserve() (count)", static_cast<double>(made));
+}
+
+// setT60 on a ringing head changes the decay from then on, and matches a head
+// configured with that t60 from the start when applied before any step.
+void setT60MatchesConfigure() {
+    auto p = smallDrum();
+    p.t60 = 0.4;
+    membrane::CircularMembrane<double> a(p);
+    auto q = p;
+    q.t60 = 3.0;
+    membrane::CircularMembrane<double> b(q);
+    b.setT60(0.4);
+    a.hitMallet(0.2, 0.0, 2.0);
+    b.hitMallet(0.2, 0.0, 2.0);
+    double worst = 0.0;
+    for (int n = 0; n < 5000; ++n) worst = std::max(worst, std::fabs(a.step() - b.step()));
+    check(worst == 0.0, "setT60 matches configure (max sample difference)", worst);
+}
+
+// However small the drum is for the sample rate, the grid is never finer than
+// the stability limit: output stays finite, down to a drum with no points at
+// all. (clap-validator found a 30 cm head blowing up at 1234.57 Hz.)
+void tinyGridsStayStable() {
+    bool finite = true;
+    double worstCourant = 0.0;
+    for (double rate : {500.0, 1000.0, 1234.57, 2000.0, 4000.0, 8000.0}) {
+        for (double radius : {0.05, 0.15, 0.3}) {
+            for (double kappa : {0.0, 1.0}) {
+                membrane::MembraneParams p;
+                p.radius = radius;
+                p.sampleRate = rate;
+                p.t60 = 0.0;
+                p.bendingStiffness = kappa;
+                membrane::CircularMembrane<float> d(p);
+                // One cell across has no point inside the circle, so nothing is
+                // updated and the limit does not apply; any drum with points obeys it.
+                if (d.interiorPoints() > 0) worstCourant = std::max(worstCourant, d.courant());
+                d.hitMallet(0.4, 0.0, 5.0);
+                d.strike(0.0, 0.0, 0.05);
+                for (int n = 0; n < int(rate) * 2; ++n) finite = finite && std::isfinite(d.step());
+            }
+        }
+    }
+    check(finite, "tiny grids at very low sample rates stay finite", finite ? 1.0 : 0.0);
+    check(worstCourant <= 1.0 / std::sqrt(2.0) + 1e-12, "Courant never above 1/sqrt(2) on a drum with points", worstCourant);
+}
+
 } // namespace
 
 int main() {
@@ -381,6 +468,9 @@ int main() {
     stiffLossyEnergyNeverIncreases();
     stiffFloatStaysStable();
     stiffModesMatchTheory();
+    realTimePathDoesNotAllocate();
+    setT60MatchesConfigure();
+    tinyGridsStayStable();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);
     return failures ? 1 : 0;
 }

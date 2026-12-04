@@ -88,6 +88,36 @@ class CircularMembrane {
 public:
     explicit CircularMembrane(const MembraneParams& p) { configure(p); }
 
+    // Cells across the diameter for these parameters: the finest grid the
+    // stability limit allows. The grid is (cells + 3) points on a side.
+    static int cellsFor(const MembraneParams& p) {
+        const double k = 1.0 / p.sampleRate;
+        const double c = p.waveSpeed, sigma1 = p.hfDamping, kappa = p.bendingStiffness;
+        // Stability (von Neumann) for this scheme in 2D, with a = c^2 k^2 + 4 sigma1 k:
+        //   h^2 >= a + sqrt(a^2 + 16 kappa^2 k^2)
+        // which is h >= sqrt(2 a) for a membrane and h >= 2 sqrt(kappa k) for a plate.
+        const double a = c * c * k * k + 4.0 * sigma1 * k;
+        const double hMin = std::sqrt(a + std::sqrt(a * a + 16.0 * kappa * kappa * k * k)) * p.gridScale;
+        // Whole number of cells across the diameter, rounded down so h >= hMin.
+        // Never more: a finer grid is unstable. A drum too small for the sample
+        // rate gets very few points rather than blowing up. Below 2 cells there
+        // is no point inside the circle at all, so nothing is updated and it is silent.
+        return std::max(1, static_cast<int>(std::floor(2.0 * p.radius / hMin)));
+    }
+    // Points on a side of the grid configure(p) would build. Allocates nothing.
+    static std::size_t gridSideFor(const MembraneParams& p) { return static_cast<std::size_t>(cellsFor(p)) + 3; }
+
+    // Allocate every buffer for grids up to maxSide points on a side. After
+    // this, configure() with gridSideFor(p) <= maxSide, hitMallet(), strike()
+    // and step() never allocate, so they are safe on a real-time thread.
+    void reserve(std::size_t maxSide) {
+        const std::size_t total = maxSide * maxSide;
+        for (auto* g : {&u_, &u1_, &u2_, &lapU_}) g->reserve(total);
+        for (auto* v : {&rowBegin_, &rowEnd_, &lapBegin_, &lapEnd_}) v->reserve(maxSide);
+        mallet_.idx.reserve(total); // a patch can never be bigger than the grid
+        mallet_.w.reserve(total);
+    }
+
     void configure(const MembraneParams& p) {
         if (p.radius <= 0 || p.waveSpeed <= 0 || p.sampleRate <= 0 || p.gridScale < 1.0 || p.hfDamping < 0 ||
             p.density <= 0 || p.bendingStiffness < 0)
@@ -96,27 +126,17 @@ public:
         params_ = p;
         k_ = 1.0 / p.sampleRate;
         const double c = p.waveSpeed;
-        const double sigma0 = p.t60 > 0 ? 6.0 * std::log(10.0) / p.t60 : 0.0;
         const double sigma1 = p.hfDamping;
-
-        // Stability (von Neumann) for this scheme in 2D, with a = c^2 k^2 + 4 sigma1 k:
-        //   h^2 >= a + sqrt(a^2 + 16 kappa^2 k^2)
-        // which is h >= sqrt(2 a) for a membrane and h >= 2 sqrt(kappa k) for a plate.
         const double kappa = p.bendingStiffness;
-        const double a = c * c * k_ * k_ + 4.0 * sigma1 * k_;
-        const double hMin = std::sqrt(a + std::sqrt(a * a + 16.0 * kappa * kappa * k_ * k_)) * p.gridScale;
 
-        // Whole number of cells across the diameter, rounded down so h >= hMin.
         const double diameter = 2.0 * p.radius;
-        const int cells = std::max(4, static_cast<int>(std::floor(diameter / hMin)));
+        const int cells = cellsFor(p);
         h_ = diameter / cells;
         n_ = static_cast<std::size_t>(cells) + 3; // one clamped cell of margin on each side
 
         const double lambda = c * k_ / h_;
         lambda2_ = static_cast<T>(lambda * lambda);
-        const double denom = 1.0 + sigma0 * k_;
-        invDenom_ = static_cast<T>(1.0 / denom);
-        prevCoeff_ = static_cast<T>(1.0 - sigma0 * k_);
+        setT60(p.t60);
         s1_ = static_cast<T>(2.0 * sigma1 * k_ / (h_ * h_));
         mu2_ = static_cast<T>(kappa * kappa * k_ * k_ / (h_ * h_ * h_ * h_));
 
@@ -161,13 +181,27 @@ public:
             }
             if (begin < end) { lapBegin_[j] = begin; lapEnd_[j] = end; }
         }
-        mallet_ = MalletState{};
+        mallet_.clear();
         setPickup(0.3, 0.2);
+    }
+
+    // Overall decay time in seconds (0 = no frequency-independent loss). Safe
+    // to change while the head rings; it changes no grid, only coefficients.
+    void setT60(double t60) {
+        params_.t60 = t60;
+        const double sigma0 = t60 > 0 ? 6.0 * std::log(10.0) / t60 : 0.0;
+        invDenom_ = static_cast<T>(1.0 / (1.0 + sigma0 * k_));
+        prevCoeff_ = static_cast<T>(1.0 - sigma0 * k_);
+        if (!mallet_.idx.empty()) { // the mallet's force passes through the same 1 / (1 + sigma0 k)
+            mallet_.forceToU = k_ * k_ * static_cast<double>(invDenom_) / (params_.density * h_ * h_);
+            mallet_.compliance = mallet_.forceToU * mallet_.sumW2 + mallet_.forceToZ;
+        }
     }
 
     // Excite the membrane with a raised-cosine velocity bump.
     // x, y are in units of the radius (-1..1, 0 = centre); width is in metres.
     void strike(double x, double y, double width = 0.02, double velocity = 1.0) {
+        if (interior_ == 0) return;
         const double centre = 0.5 * static_cast<double>(n_ - 1);
         const double sx = x * params_.radius, sy = y * params_.radius;
         const double halfWidth = 0.5 * width;
@@ -193,9 +227,12 @@ public:
     void hitMallet(double x, double y, double velocity, const MalletParams& m = MalletParams{}) {
         if (m.mass <= 0 || m.stiffness <= 0 || m.exponent < 1 || m.width <= 0)
             throw std::invalid_argument("invalid mallet parameters");
+        if (interior_ == 0) { mallet_.clear(); return; } // no head to hit
 
         // Contact patch: raised-cosine weights over interior points, summing to 1.
-        MalletState s;
+        // Reuses the patch buffers, so it allocates nothing after reserve().
+        MalletState& s = mallet_;
+        s.clear();
         s.params = m;
         const double centre = 0.5 * static_cast<double>(n_ - 1);
         const double sx = x * params_.radius, sy = y * params_.radius;
@@ -203,8 +240,20 @@ public:
         constexpr double pi = 3.141592653589793;
         double sum = 0.0, nearest = 1e300;
         std::size_t nearestIdx = 0;
-        for (std::size_t j = 0; j < n_; ++j) {
-            for (std::size_t i = rowBegin_[j]; i < rowEnd_[j]; ++i) {
+        // Only the rows and columns the patch can reach (plus a cell, for the
+        // nearest point when the patch is narrower than the grid).
+        auto span = [&](double centreM, std::size_t& lo, std::size_t& hi) {
+            const double a = std::floor(centre + (centreM - halfWidth) / h_) - 1.0;
+            const double b = std::ceil(centre + (centreM + halfWidth) / h_) + 2.0;
+            lo = static_cast<std::size_t>(std::clamp(a, 0.0, static_cast<double>(n_)));
+            hi = static_cast<std::size_t>(std::clamp(b, 0.0, static_cast<double>(n_)));
+        };
+        std::size_t jLo, jHi, iLo, iHi;
+        span(sy, jLo, jHi);
+        span(sx, iLo, iHi);
+        for (std::size_t j = jLo; j < jHi; ++j) {
+            const std::size_t begin = std::max(rowBegin_[j], iLo), end = std::min(rowEnd_[j], iHi);
+            for (std::size_t i = begin; i < end; ++i) {
                 const double px = (static_cast<double>(i) - centre) * h_;
                 const double py = (static_cast<double>(j) - centre) * h_;
                 const double r = std::hypot(px - sx, py - sy);
@@ -217,12 +266,21 @@ public:
             }
         }
         if (s.idx.empty()) { // patch narrower than the grid: use the nearest point
+            if (nearest == 1e300) { // the box around the hit holds no interior point: search the lot
+                for (std::size_t j = 0; j < n_; ++j)
+                    for (std::size_t i = rowBegin_[j]; i < rowEnd_[j]; ++i) {
+                        const double r = std::hypot((static_cast<double>(i) - centre) * h_ - sx,
+                                                    (static_cast<double>(j) - centre) * h_ - sy);
+                        if (r < nearest) { nearest = r; nearestIdx = i + n_ * j; }
+                    }
+            }
             s.idx.push_back(nearestIdx);
             s.w.push_back(1.0);
             sum = 1.0;
         }
         double ww = 0.0;
         for (double& w : s.w) { w /= sum; ww += w * w; }
+        s.sumW2 = ww;
 
         // u[n+1] gains forceToU * w_l * F at each patch point (J = w / h^2,
         // divided by rho, times k^2, then by (1 + sigma0 k) like every term).
@@ -236,7 +294,6 @@ public:
         s.eta = 0.0;
         s.etaPrev = s.zPrev - average(s, u1_);
         s.active = true;
-        mallet_ = std::move(s);
     }
 
     // Pickup position in units of the radius (-1..1).
@@ -335,7 +392,7 @@ public:
         std::fill(u_.begin(), u_.end(), T(0));
         std::fill(u1_.begin(), u1_.end(), T(0));
         std::fill(u2_.begin(), u2_.end(), T(0));
-        mallet_ = MalletState{};
+        mallet_.clear();
     }
 
     std::size_t gridSize() const { return n_; }
@@ -350,9 +407,19 @@ private:
         MalletParams params;
         std::vector<std::size_t> idx; // contact patch points
         std::vector<double> w;        // their weights, summing to 1
+        double sumW2 = 0;             // sum of w^2
         double forceToU = 0, forceToZ = 0, compliance = 0;
         double z = 0, zPrev = 0;      // mallet position at n, n-1 (m)
         double eta = 0, etaPrev = 0;  // felt compression at n, n-1 (m)
+
+        // Back to no mallet, keeping the buffers' capacity.
+        void clear() {
+            active = false;
+            idx.clear();
+            w.clear();
+            sumW2 = forceToU = forceToZ = compliance = 0;
+            z = zPrev = eta = etaPrev = 0;
+        }
     };
 
     double average(const MalletState& s, const std::vector<T>& g) const {

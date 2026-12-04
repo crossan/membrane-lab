@@ -1,0 +1,312 @@
+#include "MembranePlugin.h"
+
+#include <clap/helpers/plugin.hxx>
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#if defined(__APPLE__) && defined(__aarch64__)
+#include <fenv.h>
+#endif
+
+template class clap::helpers::Plugin<clap::helpers::MisbehaviourHandler::Ignore,
+                                     clap::helpers::CheckingLevel::Minimal>;
+template class clap::helpers::Plugin<clap::helpers::MisbehaviourHandler::Terminate,
+                                     clap::helpers::CheckingLevel::Maximal>;
+
+namespace membrane {
+
+namespace {
+
+// Flush denormals to zero for the duration of a process() call: a decaying
+// head would otherwise spend its last seconds in subnormal arithmetic.
+class FlushDenormals {
+public:
+#if defined(__APPLE__) && defined(__aarch64__)
+    FlushDenormals() {
+        fegetenv(&saved_);
+        fenv_t env = saved_;
+        env.__fpcr |= __fpcr_flush_to_zero;
+        fesetenv(&env);
+    }
+    ~FlushDenormals() { fesetenv(&saved_); }
+
+private:
+    fenv_t saved_;
+#endif
+};
+
+constexpr uint32_t kStateMagic = 0x4d424e31; // "MBN1"
+constexpr uint32_t kStateVersion = 1;
+
+bool writeAll(const clap_ostream* s, const void* data, int64_t size) {
+    const char* p = static_cast<const char*>(data);
+    while (size > 0) {
+        const int64_t n = s->write(s, p, static_cast<uint64_t>(size));
+        if (n <= 0) return false;
+        p += n;
+        size -= n;
+    }
+    return true;
+}
+
+bool readAll(const clap_istream* s, void* data, int64_t size) {
+    char* p = static_cast<char*>(data);
+    while (size > 0) {
+        const int64_t n = s->read(s, p, static_cast<uint64_t>(size));
+        if (n <= 0) return false;
+        p += n;
+        size -= n;
+    }
+    return true;
+}
+
+const char* unitOf(uint32_t id) {
+    switch (id) {
+    case kSize: return "cm";
+    case kTension: return "m/s";
+    case kDecay: return "s";
+    case kHfDamping: return "e-3 m2/s";
+    case kStiffness: return "m2/s";
+    case kPickupAngle: return "deg";
+    case kMalletMass: return "g";
+    case kHitSpeed: return "m/s";
+    case kGain: return "dB";
+    case kGridBudget: return "k pts";
+    default: return "";
+    }
+}
+
+} // namespace
+
+const clap_plugin_descriptor* MembranePlugin::descriptor() {
+    static const char* features[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_DRUM,
+                                     CLAP_PLUGIN_FEATURE_STEREO, nullptr};
+    static const clap_plugin_descriptor desc = {
+        CLAP_VERSION,
+        "dev.membrane-lab.membrane",
+        "Membrane",
+        "membrane-lab",
+        "",
+        "",
+        "",
+        "0.1.0",
+        "A physically modelled drum: a finite-difference membrane struck by a felt mallet",
+        features,
+    };
+    return &desc;
+}
+
+MembranePlugin::MembranePlugin(const clap_host* host) : PluginBase(descriptor(), host) {
+    for (const auto& s : kParams) shown_[s.id].store(s.def);
+}
+
+bool MembranePlugin::activate(double sampleRate, uint32_t, uint32_t) noexcept {
+    try {
+        for (uint32_t i = 0; i < kParamCount; ++i) engine_.setParam(i, shown_[i].load());
+        engine_.activate(sampleRate);
+    } catch (...) {
+        return false;
+    }
+    appliedVersion_ = paramsVersion_.load();
+    return true;
+}
+
+void MembranePlugin::deactivate() noexcept { engine_.deactivate(); }
+
+void MembranePlugin::reset() noexcept { engine_.choke(); }
+
+void MembranePlugin::setParam(uint32_t id, double value) noexcept {
+    if (id >= kParamCount) return;
+    engine_.setParam(id, value);
+    shown_[id].store(engine_.param(id));
+}
+
+void MembranePlugin::pullParamsFromMainThread() noexcept {
+    const uint32_t v = paramsVersion_.load();
+    if (v == appliedVersion_) return;
+    appliedVersion_ = v;
+    for (uint32_t i = 0; i < kParamCount; ++i) engine_.setParam(i, shown_[i].load());
+}
+
+void MembranePlugin::handleEvent(const clap_event_header* e) noexcept {
+    if (e->space_id != CLAP_CORE_EVENT_SPACE_ID) return;
+    switch (e->type) {
+    case CLAP_EVENT_NOTE_ON:
+        engine_.noteOn(reinterpret_cast<const clap_event_note*>(e)->velocity);
+        break;
+    case CLAP_EVENT_NOTE_CHOKE:
+        engine_.choke();
+        break;
+    case CLAP_EVENT_MIDI: {
+        const auto* m = reinterpret_cast<const clap_event_midi*>(e);
+        const uint8_t status = m->data[0] & 0xf0;
+        if (status == 0x90 && m->data[2] > 0) engine_.noteOn(m->data[2] / 127.0);
+        break;
+    }
+    case CLAP_EVENT_PARAM_VALUE: {
+        const auto* p = reinterpret_cast<const clap_event_param_value*>(e);
+        setParam(p->param_id, p->value);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+clap_process_status MembranePlugin::process(const clap_process* process) noexcept {
+    FlushDenormals ftz;
+    pullParamsFromMainThread();
+
+    const uint32_t frames = process->frames_count;
+    if (process->audio_outputs_count < 1 || process->audio_outputs[0].channel_count < 2) return CLAP_PROCESS_ERROR;
+    float* left = process->audio_outputs[0].data32[0];
+    float* right = process->audio_outputs[0].data32[1];
+
+    // Render up to each event, apply it, carry on: sample-accurate hits and automation.
+    const clap_input_events* in = process->in_events;
+    const uint32_t count = in->size(in);
+    uint32_t done = 0;
+    bool sounded = false; // any part of this block rendered by an awake drum
+    auto renderTo = [&](uint32_t end) {
+        if (end <= done) return;
+        sounded = sounded || !engine_.asleep();
+        engine_.render(left + done, right + done, end - done);
+        done = end;
+    };
+    for (uint32_t i = 0; i < count; ++i) {
+        const clap_event_header* e = in->get(in, i);
+        renderTo(std::min(e->time, frames));
+        handleEvent(e);
+    }
+    renderTo(frames);
+
+    // Only a block the drum slept through is all zeros; the block it falls
+    // asleep in still ends with its last quiet samples.
+    process->audio_outputs[0].constant_mask = sounded ? 0 : 0x3;
+    return engine_.asleep() ? CLAP_PROCESS_SLEEP : CLAP_PROCESS_CONTINUE;
+}
+
+uint32_t MembranePlugin::audioPortsCount(bool isInput) const noexcept { return isInput ? 0 : 1; }
+
+bool MembranePlugin::audioPortsInfo(uint32_t index, bool isInput, clap_audio_port_info* info) const noexcept {
+    if (isInput || index != 0) return false;
+    info->id = 0;
+    std::snprintf(info->name, sizeof(info->name), "%s", "Main");
+    info->flags = CLAP_AUDIO_PORT_IS_MAIN;
+    info->channel_count = 2;
+    info->port_type = CLAP_PORT_STEREO;
+    info->in_place_pair = CLAP_INVALID_ID;
+    return true;
+}
+
+uint32_t MembranePlugin::notePortsCount(bool isInput) const noexcept { return isInput ? 1 : 0; }
+
+bool MembranePlugin::notePortsInfo(uint32_t index, bool isInput, clap_note_port_info* info) const noexcept {
+    if (!isInput || index != 0) return false;
+    info->id = 0;
+    info->supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
+    info->preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+    std::snprintf(info->name, sizeof(info->name), "%s", "Notes");
+    return true;
+}
+
+bool MembranePlugin::paramsInfo(uint32_t index, clap_param_info* info) const noexcept {
+    if (index >= kParamCount) return false;
+    const ParamSpec& s = kParams[index];
+    std::memset(info, 0, sizeof(*info));
+    info->id = s.id;
+    info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+    info->cookie = nullptr;
+    std::snprintf(info->name, sizeof(info->name), "%s", s.name);
+    std::snprintf(info->module, sizeof(info->module), "%s", s.module);
+    info->min_value = s.min;
+    info->max_value = s.max;
+    info->default_value = s.def;
+    return true;
+}
+
+bool MembranePlugin::paramsValue(clap_id id, double* value) noexcept {
+    if (id >= kParamCount) return false;
+    *value = shown_[id].load();
+    return true;
+}
+
+bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, uint32_t size) noexcept {
+    if (id >= kParamCount || size == 0) return false;
+    switch (id) {
+    case kHardness:
+        std::snprintf(display, size, "%.2g", std::pow(10.0, value)); // K in N/m^alpha
+        break;
+    case kStrike:
+    case kPickup:
+        std::snprintf(display, size, "%.0f%%", value * 100.0);
+        break;
+    case kPickupAngle:
+    case kGridBudget:
+        std::snprintf(display, size, "%.0f %s", value, unitOf(id));
+        break;
+    default:
+        std::snprintf(display, size, "%.3g %s", value, unitOf(id));
+        break;
+    }
+    return true;
+}
+
+bool MembranePlugin::paramsTextToValue(clap_id id, const char* display, double* value) noexcept {
+    if (id >= kParamCount) return false;
+    char* end = nullptr;
+    double v = std::strtod(display, &end);
+    if (end == display) return false;
+    if (id == kHardness) v = v > 0 ? std::log10(v) : kParams[id].min;
+    if ((id == kStrike || id == kPickup) && std::strchr(display, '%')) v /= 100.0;
+    *value = std::clamp(v, kParams[id].min, kParams[id].max);
+    return true;
+}
+
+void MembranePlugin::paramsFlush(const clap_input_events* in, const clap_output_events*) noexcept {
+    const uint32_t count = in->size(in);
+    for (uint32_t i = 0; i < count; ++i) {
+        const clap_event_header* e = in->get(in, i);
+        if (e->space_id == CLAP_CORE_EVENT_SPACE_ID && e->type == CLAP_EVENT_PARAM_VALUE) {
+            const auto* p = reinterpret_cast<const clap_event_param_value*>(e);
+            setParam(p->param_id, p->value);
+        }
+    }
+}
+
+// State: magic, version, parameter count, then (id, value) pairs, so ids can
+// be added later without breaking old projects.
+bool MembranePlugin::stateSave(const clap_ostream* stream) noexcept {
+    const uint32_t header[3] = {kStateMagic, kStateVersion, kParamCount};
+    if (!writeAll(stream, header, sizeof(header))) return false;
+    for (uint32_t i = 0; i < kParamCount; ++i) {
+        const double v = shown_[i].load();
+        if (!writeAll(stream, &i, sizeof(i)) || !writeAll(stream, &v, sizeof(v))) return false;
+    }
+    return true;
+}
+
+bool MembranePlugin::stateLoad(const clap_istream* stream) noexcept {
+    uint32_t header[3];
+    if (!readAll(stream, header, sizeof(header)) || header[0] != kStateMagic || header[1] > kStateVersion)
+        return false;
+    for (uint32_t n = 0; n < header[2]; ++n) {
+        uint32_t id;
+        double v;
+        if (!readAll(stream, &id, sizeof(id)) || !readAll(stream, &v, sizeof(v))) return false;
+        if (id < kParamCount && std::isfinite(v)) shown_[id].store(std::clamp(v, kParams[id].min, kParams[id].max));
+    }
+    paramsVersion_.fetch_add(1);
+    // Not processing: apply now so the next activate() and paramsValue() agree.
+    if (!isActive()) {
+        for (uint32_t i = 0; i < kParamCount; ++i) engine_.setParam(i, shown_[i].load());
+        appliedVersion_ = paramsVersion_.load();
+    }
+    if (_host.canUseParams()) _host.paramsRescan(CLAP_PARAM_RESCAN_VALUES);
+    return true;
+}
+
+} // namespace membrane

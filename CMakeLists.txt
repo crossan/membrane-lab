@@ -33,4 +33,8 @@ add_executable(membrane-tests tests/test_membrane.cpp)
 target_link_libraries(membrane-tests PRIVATE membrane_dsp)
 add_test(NAME membrane-tests COMMAND membrane-tests)
 
-# Phase 2 adds plugin/ (the CLAP target) here.
+# Phase 2: the CLAP plugin. Fetches the CLAP SDK and clap-helpers at configure time.
+option(MEMBRANE_BUILD_PLUGIN "Build the Membrane CLAP plugin" ON)
+if(MEMBRANE_BUILD_PLUGIN)
+  add_subdirectory(plugin)
+endif()
