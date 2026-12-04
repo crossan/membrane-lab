@@ -144,23 +144,13 @@ public:
 
     // Advance one sample. Returns the membrane velocity at the pickup, in m/s.
     T step() {
-        const std::size_t n = n_;
-        const T l2 = lambda2_, s1 = s1_, pc = prevCoeff_, inv = invDenom_;
-        const T* __restrict u = u_.data();
-        const T* __restrict u1 = u1_.data();
-        T* __restrict out = u2_.data();
-
-        for (std::size_t j = 1; j + 1 < n; ++j) {
-            const std::size_t row = j * n;
-            const std::size_t end = rowEnd_[j];
-            for (std::size_t i = rowBegin_[j]; i < end; ++i) {
-                const std::size_t c = row + i;
-                const T lap = u[c - 1] + u[c + 1] + u[c - n] + u[c + n] - T(4) * u[c];
-                const T lap1 = u1[c - 1] + u1[c + 1] + u1[c - n] + u1[c + n] - T(4) * u1[c];
-                const T next = (T(2) * u[c] - pc * u1[c] + l2 * lap + s1 * (lap - lap1)) * inv;
-                out[c] = next;
-            }
-        }
+        // Without high-frequency damping the L(u[n-1]) term is multiplied by
+        // zero, so a loop that skips it gives the same samples with about 40%
+        // fewer instructions.
+        if (s1_ == T(0))
+            updateGrid<false>();
+        else
+            updateGrid<true>();
 
         // rotate: u[n-1] <- u[n], u[n] <- u[n+1]
         std::swap(u1_, u_);
@@ -210,6 +200,31 @@ public:
     const MembraneParams& params() const { return params_; }
 
 private:
+    // One time step over every point inside the drum, writing u[n+1] into u2_.
+    template <bool HfDamping>
+    void updateGrid() {
+        const std::size_t n = n_;
+        const T l2 = lambda2_, s1 = s1_, pc = prevCoeff_, inv = invDenom_;
+        const T* __restrict u = u_.data();
+        const T* __restrict u1 = u1_.data();
+        T* __restrict out = u2_.data();
+
+        for (std::size_t j = 1; j + 1 < n; ++j) {
+            const std::size_t row = j * n;
+            const std::size_t end = rowEnd_[j];
+            for (std::size_t i = rowBegin_[j]; i < end; ++i) {
+                const std::size_t c = row + i;
+                const T lap = u[c - 1] + u[c + 1] + u[c - n] + u[c + n] - T(4) * u[c];
+                T next = T(2) * u[c] - pc * u1[c] + l2 * lap;
+                if constexpr (HfDamping) {
+                    const T lap1 = u1[c - 1] + u1[c + 1] + u1[c - n] + u1[c + n] - T(4) * u1[c];
+                    next += s1 * (lap - lap1);
+                }
+                out[c] = next * inv;
+            }
+        }
+    }
+
     T pickupVelocity() const {
         const std::size_t n = n_;
         const std::size_t c = pi_ + n * pj_;
