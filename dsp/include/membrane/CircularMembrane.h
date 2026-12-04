@@ -82,19 +82,27 @@ public:
         u_.assign(total, T(0));
         u1_.assign(total, T(0));
         u2_.assign(total, T(0));
-        mask_.assign(total, T(0));
 
+        // The circle is convex, so its interior on each row is one contiguous
+        // run [rowBegin_[j], rowEnd_[j]). Points outside it start at zero and
+        // are never written, which is what clamps the boundary.
+        rowBegin_.assign(n_, 0);
+        rowEnd_.assign(n_, 0);
         interior_ = 0;
         const double centre = 0.5 * static_cast<double>(n_ - 1);
-        for (std::size_t j = 0; j < n_; ++j) {
-            for (std::size_t i = 0; i < n_; ++i) {
+        for (std::size_t j = 1; j + 1 < n_; ++j) {
+            std::size_t begin = 0, end = 0;
+            for (std::size_t i = 1; i + 1 < n_; ++i) {
                 const double x = (static_cast<double>(i) - centre) * h_;
                 const double y = (static_cast<double>(j) - centre) * h_;
                 if (x * x + y * y < p.radius * p.radius) {
-                    mask_[i + n_ * j] = T(1);
-                    ++interior_;
+                    if (end == 0) begin = i;
+                    end = i + 1;
                 }
             }
+            rowBegin_[j] = begin;
+            rowEnd_[j] = end;
+            interior_ += end - begin;
         }
         setPickup(0.3, 0.2);
     }
@@ -107,9 +115,8 @@ public:
         const double halfWidth = 0.5 * width;
         constexpr double pi = 3.141592653589793;
         for (std::size_t j = 0; j < n_; ++j) {
-            for (std::size_t i = 0; i < n_; ++i) {
+            for (std::size_t i = rowBegin_[j]; i < rowEnd_[j]; ++i) {
                 const std::size_t idx = i + n_ * j;
-                if (mask_[idx] == T(0)) continue;
                 const double px = (static_cast<double>(i) - centre) * h_;
                 const double py = (static_cast<double>(j) - centre) * h_;
                 const double r = std::hypot(px - sx, py - sy);
@@ -141,17 +148,17 @@ public:
         const T l2 = lambda2_, s1 = s1_, pc = prevCoeff_, inv = invDenom_;
         const T* __restrict u = u_.data();
         const T* __restrict u1 = u1_.data();
-        const T* __restrict m = mask_.data();
         T* __restrict out = u2_.data();
 
         for (std::size_t j = 1; j + 1 < n; ++j) {
             const std::size_t row = j * n;
-            for (std::size_t i = 1; i + 1 < n; ++i) {
+            const std::size_t end = rowEnd_[j];
+            for (std::size_t i = rowBegin_[j]; i < end; ++i) {
                 const std::size_t c = row + i;
                 const T lap = u[c - 1] + u[c + 1] + u[c - n] + u[c + n] - T(4) * u[c];
                 const T lap1 = u1[c - 1] + u1[c + 1] + u1[c - n] + u1[c + n] - T(4) * u1[c];
                 const T next = (T(2) * u[c] - pc * u1[c] + l2 * lap + s1 * (lap - lap1)) * inv;
-                out[c] = next * m[c];
+                out[c] = next;
             }
         }
 
@@ -216,7 +223,8 @@ private:
     double k_ = 0, h_ = 0;
     std::size_t n_ = 0, interior_ = 0;
     T lambda2_{}, invDenom_{}, prevCoeff_{}, s1_{};
-    std::vector<T> u_, u1_, u2_, mask_;
+    std::vector<T> u_, u1_, u2_;
+    std::vector<std::size_t> rowBegin_, rowEnd_;
     std::size_t pi_ = 0, pj_ = 0;
     T fx_{}, fy_{};
 };
