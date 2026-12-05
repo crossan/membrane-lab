@@ -198,7 +198,7 @@ int main() {
         if (std::strcmp(info.name, "Key Tracking") == 0) trackId = info.id;
         if (std::strcmp(info.name, "Bend Range") == 0) bendRangeId = info.id;
     }
-    check(nParams == 25 && infoOk, "25 parameters, info, defaults, text round trip", nParams);
+    check(nParams == 27 && infoOk, "27 parameters, info, defaults, text round trip", nParams);
 
     // Process: silence, then a hit placed at frame 100 of a block.
     check(plugin->activate(plugin, 48000.0, 1, 512) && plugin->start_processing(plugin), "activate and start processing", 1);

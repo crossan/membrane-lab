@@ -846,6 +846,29 @@ void marbleFloatStaysStable() {
           "marble float run stays bounded and on the head", peak);
 }
 
+// Tilted 10 degrees, a marble on a quiet head rolls downhill as a rolling
+// ball should, a = (5/7) g sin(tilt), then rests against the rim.
+void marbleRollsOnATilt() {
+    const double pi = 3.141592653589793, tilt = 10.0 * pi / 180.0;
+    auto p = smallDrum();
+    p.t60 = 0.5;
+    Rig<double> rig(p);
+    membrane::MarbleParams m;
+    m.settleTime = 0.0;
+    m.rollingLoss = 0.0;
+    m.tilt = tilt;
+    m.tiltDirection = 0.0; // downhill along +x
+    rig.drum.setMarble(0.0, 0.0, m);
+    for (int n = 0; n < 4800; ++n) rig.drum.step(); // 0.1 s
+    const double rolled = rig.drum.marble().x() * p.radius;
+    const double theory = 0.5 * (5.0 / 7.0) * m.gravity * std::sin(tilt) * 0.1 * 0.1;
+    std::printf("      rolled %.3f mm in 0.1 s, rolling ball %.3f mm\n", 1e3 * rolled, 1e3 * theory);
+    check(std::fabs(rolled / theory - 1.0) < 0.02, "a tilted drum rolls the marble downhill, within 2%", rolled / theory);
+    for (int n = 0; n < 48000 * 2; ++n) rig.drum.step();
+    check(rig.drum.marble().x() > 0.9 * membrane::Marble<double>::kEdge, "and it ends against the low side of the rim",
+          rig.drum.marble().x());
+}
+
 // What the plugin relies on: after reserve(), reconfiguring (to any grid that
 // fits), hitting, changing decay and stepping never touch the heap.
 void realTimePathDoesNotAllocate() {
@@ -1039,6 +1062,7 @@ int main() {
     marbleRattles();
     marbleRollsDownhill();
     marbleFloatStaysStable();
+    marbleRollsOnATilt();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);
     return failures ? 1 : 0;
 }

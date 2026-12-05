@@ -47,6 +47,8 @@ downloads.
 | Marble Mass | 0 (none) – 50 g | none | at once |
 | Marble Position | 0–92% of the radius | 50% | at once (moves it there) |
 | Marble Angle | 0–360° from the strike line | 180° | at once (moves it there) |
+| Tilt | 0–45° from flat | 0° | at once |
+| Tilt Direction | 0–360° from the strike line (downhill) | 0° | at once |
 
 "At once" applies even while the head rings, so Size and Tension bend the
 pitch of a ringing drum, as pressing on a real head does. When the grid can
@@ -114,7 +116,11 @@ The slope of the head under it pushes it sideways, so it rolls downhill
 (slowly: the head's own slopes are small) and bounces off the rim. Moving
 Position or Angle picks it up and puts it there; otherwise it stays where it
 has rolled, between notes too. A heavier marble presses harder and rattles
-less often.
+less often. On a flat drum it hardly wanders, because a vibrating head's
+slopes are tiny. **Tilt** tilts the drum, downhill towards Tilt Direction:
+the marble rolls that way (at 20°, most of the way to the rim in a second),
+comes to rest against the rim, and rattles there, where the head moves
+least. Changing the tilt leaves the marble where it is.
 
 **Stretch** makes the tension rise as the head bulges, so a hard hit starts
 sharp and glides down as it decays, and a soft hit hardly bends. The knob is

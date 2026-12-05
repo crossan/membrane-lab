@@ -284,6 +284,9 @@ struct MarbleParams {
     double rollingLoss = 2.0;   // 1/s: how fast rolling slows
     double rimBounce = 0.5;     // speed kept when it bounces off the rim
     double settleTime = 0.05;   // s: gravity eases in when placed, so placing it makes no thump
+    double tilt = 0;            // rad: the drum tilted this far from flat. Gravity into the head is g cos(tilt);
+                                // g sin(tilt) pulls the marble downhill along the head
+    double tiltDirection = 0;   // rad: which way is downhill, from the head's x axis (the strike line)
 };
 
 // A ball resting on, rattling on and rolling over the head.
@@ -296,9 +299,7 @@ public:
 
     // Put it at rest on the head at x, y (units of the radius), just touching.
     void place(CircularMembrane<T>& head, double x, double y, const MarbleParams& m) {
-        if (m.mass <= 0 || m.stiffness <= 0 || m.exponent < 1 || m.width <= 0 || m.gravity < 0 || m.rollingLoss < 0 ||
-            m.rimBounce < 0 || m.settleTime < 0)
-            throw std::invalid_argument("invalid marble parameters");
+        validate(m);
         params_ = m;
         x_ = x;
         y_ = y;
@@ -313,6 +314,15 @@ public:
     void remove() {
         on_ = false;
         patch_.clear();
+    }
+
+    // New tilt, leaving the marble where it is and as it moves.
+    void setTilt(double tilt, double direction) {
+        MarbleParams m = params_;
+        m.tilt = tilt;
+        m.tiltDirection = direction;
+        validate(m);
+        params_ = m;
     }
     bool on() const { return on_; }
 
@@ -350,7 +360,8 @@ public:
         }
         const double ease = params_.settleTime > 0 ? std::min(1.0, settled_ / params_.settleTime) : 1.0;
         settled_ += k_;
-        gravityNow_ = ease * params_.gravity;
+        gravityNow_ = ease * params_.gravity * std::cos(params_.tilt);
+        downhill_ = ease * params_.gravity * std::sin(params_.tilt);
         zFree_ = body_.next() + k_ * k_ * gravityNow_;
         forceToZ_ = body_.forceToPosition(k_);
         return {&felt_, &patch_, zFree_ - head.average(patch_, When::Next),
@@ -364,13 +375,16 @@ public:
         felt_.commit(etaNext);
 
         // Sideways: the contact force along the slope (towards larger u, downhill),
-        // rolling resistance; a rolling ball's inertia is 7/5 of its mass.
+        // the tilt's share of gravity, rolling resistance; a rolling ball's
+        // inertia is 7/5 of its mass.
         double gx, gy;
         head.slope(patch_, When::Now, gx, gy);
         const double inertia = 1.4 * params_.mass;
         const double damp = std::exp(-params_.rollingLoss * k_);
-        vx_ = (vx_ + k_ * force * gx / inertia) * damp;
-        vy_ = (vy_ + k_ * force * gy / inertia) * damp;
+        const double pullX = params_.mass * downhill_ * std::cos(params_.tiltDirection);
+        const double pullY = params_.mass * downhill_ * std::sin(params_.tiltDirection);
+        vx_ = (vx_ + k_ * (force * gx + pullX) / inertia) * damp;
+        vy_ = (vy_ + k_ * (force * gy + pullY) / inertia) * damp;
         double px = x_ * radius_ + k_ * vx_, py = y_ * radius_ + k_ * vy_;
         // The rim: bounce back inside, keeping part of the speed.
         const double edge = kEdge * radius_, r = std::hypot(px, py);
@@ -391,13 +405,14 @@ public:
         }
     }
 
-    // Kinetic (up-down and rolling), contact, and gravity (-M g z), on the
-    // membrane's energy() time grid.
+    // Kinetic (up-down and rolling), contact, and gravity (-M g z, and
+    // downhill along the head with a tilt), on the membrane's energy() time grid.
     double energy() const {
         if (!on_) return 0.0;
         const double vr2 = vx_ * vx_ + vy_ * vy_;
+        const double along = (x_ * std::cos(params_.tiltDirection) + y_ * std::sin(params_.tiltDirection)) * radius_;
         return body_.kineticEnergy(k_) + felt_.energy() + 0.7 * params_.mass * vr2 -
-               params_.mass * gravityNow_ * 0.5 * (body_.z + body_.zPrev);
+               params_.mass * gravityNow_ * 0.5 * (body_.z + body_.zPrev) - params_.mass * downhill_ * along;
     }
 
     bool inContact() const { return on_ && felt_.eta > 0.0; }
@@ -410,6 +425,12 @@ public:
     static constexpr double kEdge = 0.92;
 
 private:
+    static void validate(const MarbleParams& m) {
+        if (m.mass <= 0 || m.stiffness <= 0 || m.exponent < 1 || m.width <= 0 || m.gravity < 0 || m.rollingLoss < 0 ||
+            m.rimBounce < 0 || m.settleTime < 0 || !(std::fabs(m.tilt) <= 1.5707963267948966) || !std::isfinite(m.tiltDirection))
+            throw std::invalid_argument("invalid marble parameters");
+    }
+
     void rebuild(const CircularMembrane<T>& head) {
         const double width = std::max(params_.width, 3.0 * head.gridSpacing());
         head.makePatch(x_, y_, width, patch_);
@@ -420,7 +441,7 @@ private:
     HertzContact felt_;
     MarbleParams params_;
     double x_ = 0, y_ = 0, vx_ = 0, vy_ = 0; // place in units of the radius; velocity in m/s
-    double k_ = 0, radius_ = 1, settled_ = 0, gravityNow_ = 0, zFree_ = 0, forceToZ_ = 0;
+    double k_ = 0, radius_ = 1, settled_ = 0, gravityNow_ = 0, downhill_ = 0, zFree_ = 0, forceToZ_ = 0;
     bool on_ = false, moved_ = false;
 };
 
@@ -586,6 +607,9 @@ public:
     // A marble resting on the head at x, y (units of the radius), or move it there.
     void setMarble(double x, double y, const MarbleParams& m = MarbleParams{}) { marble_.place(*head_, x, y, m); }
     void removeMarble() { marble_.remove(); }
+    // Tilt the drum: `tilt` rad from flat, downhill towards `direction` rad from
+    // the x axis. Only the marble feels it. Leaves the marble where it is.
+    void setTilt(double tilt, double direction) { marble_.setTilt(tilt, direction); }
     const Marble<T>& marble() const { return marble_; }
 
     CircularMembrane<T>& head() { return *head_; }

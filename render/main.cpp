@@ -39,6 +39,7 @@ void usage() {
         "  --port R           a port of radius R metres in the shell (default 0 = sealed)\n"
         "  --marble X Y       a marble resting on the head at X Y, units of radius\n"
         "  --marble-mass KG   its mass (default 0.005)\n"
+        "  --tilt DEG DIR     tilt the drum DEG degrees, downhill towards DIR degrees (the marble rolls)\n"
         "  --pickup X Y       pickup position, units of radius (default 0.3 0.2)\n"
         "  --seconds S        length (default 3)\n"
         "  --rate HZ          sample rate (default 48000)\n"
@@ -82,6 +83,11 @@ int main(int argc, char** argv) {
         else if (k == "--stretch-limit") { p.stretchLimit = std::atof(arg()); a += 1; }
         else if (k == "--marble") { marble = true; marbleX = std::atof(arg(1)); marbleY = std::atof(arg(2)); a += 2; }
         else if (k == "--marble-mass") { ball.mass = std::atof(arg()); a += 1; }
+        else if (k == "--tilt") {
+            ball.tilt = std::atof(arg(1)) * 3.141592653589793 / 180.0;
+            ball.tiltDirection = std::atof(arg(2)) * 3.141592653589793 / 180.0;
+            a += 2;
+        }
         else if (k == "--shell") { shell = std::atof(arg()); a += 1; }
         else if (k == "--port") { port = std::atof(arg()); a += 1; }
         else if (k == "--density") { p.density = std::atof(arg()); a += 1; }

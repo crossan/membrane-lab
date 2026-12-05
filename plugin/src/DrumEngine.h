@@ -55,6 +55,8 @@ enum ParamId : uint32_t {
     kMarbleMass = 22,
     kMarblePos = 23,
     kMarbleAngle = 24,
+    kTilt = 25,
+    kTiltDirection = 26,
     kParamCount
 };
 
@@ -106,6 +108,9 @@ inline constexpr ParamSpec kParams[kParamCount] = {
     {kMarbleMass, "Marble Mass", "Marble", 0.0, 50.0, 0.0, Applies::Live},    // g
     {kMarblePos, "Marble Position", "Marble", 0.0, 0.92, 0.5, Applies::Live}, // fraction of radius from centre
     {kMarbleAngle, "Marble Angle", "Marble", 0.0, 360.0, 180.0, Applies::Live}, // degrees from the strike line
+    // The drum tilted from flat, so the marble rolls downhill. Only the marble feels it.
+    {kTilt, "Tilt", "Marble", 0.0, 45.0, 0.0, Applies::Live},                     // degrees
+    {kTiltDirection, "Tilt Direction", "Marble", 0.0, 360.0, 0.0, Applies::Live}, // downhill, degrees from the strike line
 };
 
 class DrumEngine {
@@ -173,6 +178,10 @@ public:
         case kMarbleMass:
         case kMarblePos:
         case kMarbleAngle: applyMarble(); break;
+        case kTilt:
+        case kTiltDirection: // the marble stays where it is and starts rolling
+            if (scene_->marble().on()) scene_->setTilt(values_[kTilt] * kDegree, values_[kTiltDirection] * kDegree);
+            break;
         case kKeyTrack:
         case kRootKey: // retune at once, no glide: a setting, not a note
             if (key_ >= 0) stopGlide(keyPitch());
@@ -415,10 +424,11 @@ private:
             scene_->removeMarble();
             return;
         }
-        constexpr double deg = 3.141592653589793 / 180.0;
         MarbleParams m;
         m.mass = values_[kMarbleMass] * 1e-3;
-        const double r = values_[kMarblePos], a = values_[kMarbleAngle] * deg;
+        m.tilt = values_[kTilt] * kDegree;
+        m.tiltDirection = values_[kTiltDirection] * kDegree;
+        const double r = values_[kMarblePos], a = values_[kMarbleAngle] * kDegree;
         scene_->setMarble(r * std::cos(a), r * std::sin(a), m);
     }
 
@@ -446,6 +456,7 @@ private:
     }
 
     static constexpr uint32_t kGlideChunk = 32;
+    static constexpr double kDegree = 3.141592653589793 / 180.0;
 
     // Tension's wave speed moved by `semitones`, kept within reach of the grid:
     // two octaves past either end of the Tension range.

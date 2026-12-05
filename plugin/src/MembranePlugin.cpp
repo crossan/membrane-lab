@@ -82,7 +82,9 @@ const char* unitOf(uint32_t id) {
     case kShellDepth:
     case kPortSize: return "cm";
     case kMarbleMass: return "g";
-    case kMarbleAngle: return "deg";
+    case kMarbleAngle:
+    case kTilt:
+    case kTiltDirection: return "deg";
     case kGlide: return "ms";
     case kBendRange: return "st";
     default: return "";
@@ -269,6 +271,8 @@ bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, 
         else std::snprintf(display, size, "%.3g g", value);
         break;
     case kMarbleAngle:
+    case kTilt:
+    case kTiltDirection:
         std::snprintf(display, size, "%.0f deg", value);
         break;
     case kPickupAngle:

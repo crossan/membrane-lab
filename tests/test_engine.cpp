@@ -656,6 +656,15 @@ void marbleInTheDrum() {
     int blocks = 0;
     while (!e.asleep() && blocks < 48000 * 20 / 8) { e.render(l.data(), r.data(), 8); ++blocks; }
     check(e.asleep(), "with a marble on it, the drum still falls asleep (s)", blocks * 8 / 48000.0);
+
+    // Tilt rolls it downhill (here towards 0 degrees) without picking it up.
+    e.setParam(membrane::kTilt, 20.0);
+    e.setParam(membrane::kTiltDirection, 0.0);
+    e.noteOn(0.3); // awake, so it computes
+    const double before = e.scene()->marble().x();
+    for (int b = 0; b < 48000 / 8; ++b) e.render(l.data(), r.data(), 8);
+    std::printf("      tilted 20 deg: x %.3f -> %.3f radii in 1 s\n", before, e.scene()->marble().x());
+    check(e.scene()->marble().x() > before + 0.3, "Tilt rolls the marble downhill", e.scene()->marble().x());
 }
 
 int main() {
