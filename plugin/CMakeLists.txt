@@ -20,6 +20,15 @@ endforeach()
 # so they are always the same plugin.
 add_library(membrane-plugin OBJECT src/entry.cpp src/MembranePlugin.cpp)
 target_link_libraries(membrane-plugin PUBLIC membrane_dsp clap clap-helpers)
+if(APPLE)
+  # The editor window: AppKit, with ARC. Its Objective-C class names carry the
+  # version, so two builds loaded in one host don't collide.
+  target_sources(membrane-plugin PRIVATE src/EditorMac.mm)
+  set_source_files_properties(src/EditorMac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  string(REPLACE "." "_" MEMBRANE_OBJC_SUFFIX "v${PROJECT_VERSION}")
+  target_compile_definitions(membrane-plugin PRIVATE MEMBRANE_OBJC_SUFFIX=${MEMBRANE_OBJC_SUFFIX})
+  target_link_libraries(membrane-plugin PUBLIC "-framework AppKit")
+endif()
 target_include_directories(membrane-plugin PUBLIC src)
 # One version, from project(): the bundles, the plugin descriptor and the release package agree.
 target_compile_definitions(membrane-plugin PRIVATE MEMBRANE_VERSION="${PROJECT_VERSION}")
@@ -85,6 +94,18 @@ if(APPLE)
     add_custom_command(TARGET membrane-auv2 POST_BUILD
       COMMAND codesign --force --sign - --timestamp=none $<TARGET_BUNDLE_DIR:membrane-auv2>
       VERBATIM)
+    # CMake rewrites a bundle's Info.plist each time it configures, and
+    # clap-wrapper copies in its own (with AudioComponents, which registers the
+    # Audio Unit) only when the component links. A configure with nothing to
+    # relink would leave a component macOS ignores, so put the plist back and
+    # re-sign on every build.
+    add_custom_target(membrane-auv2-plist ALL
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        ${CMAKE_CURRENT_BINARY_DIR}/membrane-auv2-build-helper-output/auv2_Info.plist
+        $<TARGET_BUNDLE_DIR:membrane-auv2>/Contents/Info.plist
+      COMMAND codesign --force --sign - --timestamp=none $<TARGET_BUNDLE_DIR:membrane-auv2>
+      DEPENDS membrane-auv2
+      VERBATIM)
     # cmake --build build --target install-au  ->  ~/Library/Audio/Plug-Ins/Components/Membrane.component
     set(MEMBRANE_AU_DIR "$ENV{HOME}/Library/Audio/Plug-Ins/Components")
     add_custom_target(install-au
@@ -92,7 +113,7 @@ if(APPLE)
       COMMAND ${CMAKE_COMMAND} -E rm -rf ${MEMBRANE_AU_DIR}/Membrane.component
       COMMAND ${CMAKE_COMMAND} -E copy_directory $<TARGET_BUNDLE_DIR:membrane-auv2> ${MEMBRANE_AU_DIR}/Membrane.component
       COMMAND killall -9 AudioComponentRegistrar || true # so hosts see the new build
-      DEPENDS membrane-auv2
+      DEPENDS membrane-auv2 membrane-auv2-plist
       COMMENT "Installing Membrane.component to ${MEMBRANE_AU_DIR}"
       VERBATIM)
   endif()
@@ -114,3 +135,21 @@ target_link_libraries(membrane-plugin-tests PRIVATE clap ${CMAKE_DL_LIBS})
 target_compile_definitions(membrane-plugin-tests PRIVATE MEMBRANE_CLAP_BINARY="$<TARGET_FILE:membrane-clap>")
 add_dependencies(membrane-plugin-tests membrane-clap)
 add_test(NAME membrane-plugin-tests COMMAND membrane-plugin-tests)
+
+if(APPLE)
+  # The editor window, opened off screen by a tiny host: a picture of it, and
+  # a check that a knob drag reaches the host as a gesture.
+  #   membrane-gui-snapshot <Membrane.clap binary> <out.png> [seconds] [id=value ...]
+  add_executable(membrane-gui-snapshot ${PROJECT_SOURCE_DIR}/tools/gui-snapshot.mm)
+  set_source_files_properties(${PROJECT_SOURCE_DIR}/tools/gui-snapshot.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  target_link_libraries(membrane-gui-snapshot PRIVATE clap ${CMAKE_DL_LIBS} "-framework AppKit")
+  add_dependencies(membrane-gui-snapshot membrane-clap)
+  add_test(NAME membrane-editor-tests
+    COMMAND membrane-gui-snapshot $<TARGET_FILE:membrane-clap> ${CMAKE_CURRENT_BINARY_DIR}/editor.png 0.5)
+
+  # The Audio Unit's window, opened as Logic opens it, from the installed component.
+  #   membrane-au-view-snapshot <out.png>
+  add_executable(membrane-au-view-snapshot ${PROJECT_SOURCE_DIR}/tools/au-view-snapshot.mm)
+  set_source_files_properties(${PROJECT_SOURCE_DIR}/tools/au-view-snapshot.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  target_link_libraries(membrane-au-view-snapshot PRIVATE "-framework AppKit" "-framework AudioToolbox")
+endif()

@@ -515,6 +515,34 @@ public:
         return p;
     }
 
+    // The head's displacement (m) on a side x side picture of the disc, row
+    // 0 at the top (y = +1), interpolated between grid points; 0 outside the
+    // rim. For drawing it. Allocates nothing.
+    void sampleDisplacement(int side, float* out) const {
+        const double centre = 0.5 * static_cast<double>(n_ - 1);
+        const double maxIdx = static_cast<double>(n_ - 2);
+        const double scale = params_.radius / h_;
+        for (int j = 0; j < side; ++j) {
+            const double y = 1.0 - (j + 0.5) * 2.0 / side;
+            for (int i = 0; i < side; ++i) {
+                const double x = -1.0 + (i + 0.5) * 2.0 / side;
+                float& o = out[i + side * j];
+                if (x * x + y * y >= 1.0 || n_ < 2) {
+                    o = 0.0f;
+                    continue;
+                }
+                const double gx = std::clamp(centre + x * scale, 0.0, maxIdx);
+                const double gy = std::clamp(centre + y * scale, 0.0, maxIdx);
+                const std::size_t gi = static_cast<std::size_t>(gx), gj = static_cast<std::size_t>(gy);
+                const double fx = gx - static_cast<double>(gi), fy = gy - static_cast<double>(gj);
+                const std::size_t c = gi + n_ * gj;
+                const double a = u_[c] * (1.0 - fx) + u_[c + 1] * fx;
+                const double b = u_[c + n_] * (1.0 - fx) + u_[c + n_ + 1] * fx;
+                o = static_cast<float>(a * (1.0 - fy) + b * fy);
+            }
+        }
+    }
+
     // The pickup step() reads, in units of the radius (-1..1).
     void setPickup(double x, double y) { pickup_ = pickupAt(x, y); }
 

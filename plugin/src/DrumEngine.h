@@ -26,11 +26,13 @@
 // Threads: activate() allocates and belongs on the main thread. Everything
 // else is for the audio thread and never allocates.
 
+#include "EditorBridge.h"
 #include "membrane/Drum.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 
 namespace membrane {
@@ -445,6 +447,29 @@ public:
     }
 
     bool asleep() const { return asleep_; }
+
+    // Audio thread. The head as it is now, for the editor window: its shape,
+    // size, tension and grid, and where the marble has rolled. Allocates
+    // nothing. Meters and the limiter are the caller's.
+    void picture(HeadPicture& p) const {
+        p.awake = active() && !asleep_;
+        if (!active()) {
+            std::fill(std::begin(p.u), std::end(p.u), 0.0f);
+            p.cells = 0;
+            p.marbleOn = false;
+            return;
+        }
+        const CircularMembrane<float>& head = *heads_[live_];
+        if (p.awake) head.sampleDisplacement(HeadPicture::kSide, p.u);
+        else std::fill(std::begin(p.u), std::end(p.u), 0.0f);
+        p.radius = static_cast<float>(head.params().radius);
+        p.waveSpeed = static_cast<float>(head.params().waveSpeed);
+        p.cells = head.cells();
+        const auto& marble = scene_->marble();
+        p.marbleOn = marble.on();
+        p.marbleX = static_cast<float>(marble.x());
+        p.marbleY = static_cast<float>(marble.y());
+    }
     // The lowest gain the safety limiter has applied since the last call: 1
     // if it never acted. For tests.
     float takeMinLimitGain() {

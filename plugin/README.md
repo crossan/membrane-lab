@@ -249,6 +249,18 @@ one performance core:
   zero latency, and saved state as (id, value) pairs so parameters can be
   added later. Events are applied at their exact sample. Note choke silences
   the head.
+- `src/EditorMac.mm` and `src/EditorBridge.h`: the window (CLAP GUI
+  extension, Cocoa, embedded; the Audio Unit gets it through clap-wrapper).
+  The window reads the plugin's shown values on a 30 Hz timer. Its edits go
+  through a lock-free queue to the audio thread (or a parameter flush, which
+  it requests), which applies them and sends the host
+  `CLAP_EVENT_PARAM_GESTURE_BEGIN`, values and `..._END`. While it is open,
+  the audio thread writes a 64×64 picture of the head's displacement, the
+  output peaks and the limiter's gain into a triple buffer about 60 times a
+  second; nothing is allocated. Objective-C class names carry the version.
+  `membrane-gui-snapshot` (tools/) hosts the window off screen, saves a
+  picture and checks a knob drag reaches the host as one gesture (a ctest);
+  `membrane-au-view-snapshot` opens the installed Audio Unit's view.
 - Real time: the core reserves every buffer for the largest grid at
   activation, for both membranes, so nothing on the audio thread allocates,
   even while Size and Tension are swept (tested). Denormals are

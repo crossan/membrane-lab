@@ -12,10 +12,34 @@ would, including while it is still ringing.
 
 Membrane is an instrument for Apple Silicon Macs, as an Audio Unit (for
 Logic) and as a CLAP plugin (for Bitwig and other CLAP hosts). The two are
-the same instrument. It has no editor window yet: your host shows its
-controls as a list of parameters, grouped by module, each in its physical
-units (centimetres, metres per second, grams, milliseconds). In Logic,
-choose **Controls** in the plug-in window's View menu if it doesn't show them.
+the same instrument, with the same window.
+
+## The window
+
+The window is laid out the way sound moves through the drum:
+
+- **Left, the exciters** (amber): what drives the head. Choose Mallet, Bow
+  or Mallet + Bow at the top, then the Mallet, Bow and Actuator controls.
+  Whatever isn't playing is dimmed. The Playing panel says how your notes
+  play the drum with the current settings.
+- **Centre, the membrane:** the head seen from above, with everything on it
+  where it sits: the mallet's strike point (M) and the line it strikes
+  along, the bow (B), the actuator (A), the marble and the two pickups
+  (L and R). **Drag them to move them.** While the drum sounds, the head
+  shows its own motion: light where it bulges up, dark where it dips. A
+  marble on a tilted drum shows where it has rolled. Beside it are the head's
+  size, tension and pitch now, which notes and tracking change. Below it
+  are the Head, Pitch, and Body and marble controls.
+- **Right, the output** (teal): the pickups, the port mic, Output Gain,
+  meters, and a light that shows when the safety limiter acts.
+
+Every value is shown in its unit (centimetres, metres per second, grams,
+milliseconds). **Knobs:** drag up or down (hold Shift for fine changes),
+or scroll; double-click for the default. **Settings**, at the top right,
+holds Grid Budget, the CPU setting.
+
+Your host can also show the controls as a list of parameters, grouped by
+module: in Logic, choose **Controls** in the plug-in window's View menu.
 
 ## One drum per instance
 
@@ -165,7 +189,7 @@ speed and **pitch** (MPE X) still tunes the head. See the Bow appendix.
 | Parameter | Range | Default | What it does |
 | --- | --- | --- | --- |
 | Output Gain | −36 to +24 dB | 0 dB | Level. A full-velocity default hit peaks near −7 dBFS. |
-| Grid Budget | 2k–60k points | 20k | A CPU limit. See below. |
+| Grid Budget | 2k–60k points | 20k | A CPU limit, in the window's Settings menu. See below. |
 
 A **safety limiter** sits at the output, always on. It keeps the peak just
 under 0 dBFS, whatever the settings. Normal playing never reaches it: a

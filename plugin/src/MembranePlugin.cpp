@@ -2,6 +2,7 @@
 
 #include <clap/helpers/plugin.hxx>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -135,6 +136,7 @@ bool MembranePlugin::activate(double sampleRate, uint32_t, uint32_t) noexcept {
         return false;
     }
     appliedVersion_ = paramsVersion_.load();
+    sampleRate_ = sampleRate;
     return true;
 }
 
@@ -206,6 +208,7 @@ void MembranePlugin::handleEvent(const clap_event_header* e) noexcept {
 clap_process_status MembranePlugin::process(const clap_process* process) noexcept {
     FlushDenormals ftz;
     pullParamsFromMainThread();
+    applyEdits(process->out_events);
 
     const uint32_t frames = process->frames_count;
     if (process->audio_outputs_count < 1 || process->audio_outputs[0].channel_count < 2) return CLAP_PROCESS_ERROR;
@@ -239,6 +242,7 @@ clap_process_status MembranePlugin::process(const clap_process* process) noexcep
         handleEvent(e);
     }
     renderTo(frames);
+    observe(left, right, frames);
 
     // Only a block the drum slept through is all zeros; the block it falls
     // asleep in still ends with its last quiet samples.
@@ -406,7 +410,8 @@ bool MembranePlugin::paramsTextToValue(clap_id id, const char* display, double* 
     return true;
 }
 
-void MembranePlugin::paramsFlush(const clap_input_events* in, const clap_output_events*) noexcept {
+void MembranePlugin::paramsFlush(const clap_input_events* in, const clap_output_events* out) noexcept {
+    applyEdits(out);
     const uint32_t count = in->size(in);
     for (uint32_t i = 0; i < count; ++i) {
         const clap_event_header* e = in->get(in, i);
@@ -448,5 +453,149 @@ bool MembranePlugin::stateLoad(const clap_istream* stream) noexcept {
     if (_host.canUseParams()) _host.paramsRescan(CLAP_PARAM_RESCAN_VALUES);
     return true;
 }
+
+// ---- The editor ----
+
+bool MembranePlugin::implementsGui() const noexcept {
+#ifdef __APPLE__
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool MembranePlugin::guiIsApiSupported(const char* api, bool isFloating) noexcept {
+#ifdef __APPLE__
+    return !isFloating && std::strcmp(api, CLAP_WINDOW_API_COCOA) == 0;
+#else
+    (void)api;
+    (void)isFloating;
+    return false;
+#endif
+}
+
+bool MembranePlugin::guiGetPreferredApi(const char** api, bool* isFloating) noexcept {
+#ifdef __APPLE__
+    *api = CLAP_WINDOW_API_COCOA;
+    *isFloating = false;
+    return true;
+#else
+    (void)api;
+    (void)isFloating;
+    return false;
+#endif
+}
+
+bool MembranePlugin::guiCreate(const char* api, bool isFloating) noexcept {
+    if (!guiIsApiSupported(api, isFloating)) return false;
+    editor_.reset(makeEditor(*this));
+    return editor_ != nullptr;
+}
+
+void MembranePlugin::guiDestroy() noexcept {
+    showing_.store(false);
+    editor_.reset();
+}
+
+bool MembranePlugin::guiSetParent(const clap_window* window) noexcept {
+    return editor_ && window && editor_->attach(window->cocoa);
+}
+
+bool MembranePlugin::guiGetSize(uint32_t* width, uint32_t* height) noexcept {
+    *width = Editor::kWidth;
+    *height = Editor::kHeight;
+    return true;
+}
+
+bool MembranePlugin::guiShow() noexcept {
+    if (!editor_) return false;
+    showing_.store(true);
+    editor_->show();
+    return true;
+}
+
+bool MembranePlugin::guiHide() noexcept {
+    if (!editor_) return false;
+    showing_.store(false);
+    editor_->hide();
+    return true;
+}
+
+double MembranePlugin::paramValue(uint32_t id) const { return id < kParamCount ? shown_[id].load() : 0.0; }
+
+void MembranePlugin::paramText(uint32_t id, double value, char* text, uint32_t size) const {
+    // value_to_text only formats; it changes nothing.
+    if (!const_cast<MembranePlugin*>(this)->paramsValueToText(id, value, text, size) && size > 0) text[0] = 0;
+}
+
+void MembranePlugin::beginEdit(uint32_t id) {
+    edits_.push({Edit::Begin, id, 0.0});
+}
+
+void MembranePlugin::edit(uint32_t id, double value) {
+    if (id >= kParamCount) return;
+    value = std::clamp(value, kParams[id].min, kParams[id].max);
+    shown_[id].store(value); // the window sees its own edit at once
+    edits_.push({Edit::Value, id, value});
+    if (_host.canUseParams()) _host.paramsRequestFlush(); // applied at the next process() or flush
+}
+
+void MembranePlugin::endEdit(uint32_t id) {
+    edits_.push({Edit::End, id, 0.0});
+    if (_host.canUseParams()) _host.paramsRequestFlush();
+}
+
+const HeadPicture* MembranePlugin::newPicture() { return pictures_.fetch() ? &pictures_.front() : nullptr; }
+
+void MembranePlugin::applyEdits(const clap_output_events* out) noexcept {
+    Edit e;
+    while (edits_.pop(e)) {
+        if (e.id >= kParamCount) continue;
+        if (e.kind == Edit::Value) {
+            setParam(e.id, e.value);
+            if (!out) continue;
+            clap_event_param_value v{};
+            v.header = {sizeof(v), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0};
+            v.param_id = e.id;
+            v.note_id = -1;
+            v.port_index = -1;
+            v.channel = -1;
+            v.key = -1;
+            v.value = e.value;
+            out->try_push(out, &v.header);
+        } else if (out) {
+            clap_event_param_gesture g{};
+            g.header = {sizeof(g), 0, CLAP_CORE_EVENT_SPACE_ID,
+                        uint16_t(e.kind == Edit::Begin ? CLAP_EVENT_PARAM_GESTURE_BEGIN : CLAP_EVENT_PARAM_GESTURE_END), 0};
+            g.param_id = e.id;
+            out->try_push(out, &g.header);
+        }
+    }
+}
+
+void MembranePlugin::observe(const float* left, const float* right, uint32_t frames) noexcept {
+    if (!showing_.load(std::memory_order_relaxed)) {
+        sincePicture_ = 0;
+        return;
+    }
+    for (uint32_t n = 0; n < frames; ++n) {
+        peakLeft_ = std::max(peakLeft_, std::fabs(left[n]));
+        peakRight_ = std::max(peakRight_, std::fabs(right[n]));
+    }
+    sincePicture_ += frames;
+    if (sincePicture_ < sampleRate_ / 60.0) return;
+    sincePicture_ = 0;
+    HeadPicture& p = pictures_.back();
+    engine_.picture(p);
+    p.peakLeft = peakLeft_;
+    p.peakRight = peakRight_;
+    p.limiterGain = engine_.takeMinLimitGain();
+    peakLeft_ = peakRight_ = 0.0f;
+    pictures_.publish();
+}
+
+#ifndef __APPLE__
+Editor* makeEditor(EditorHost&) { return nullptr; }
+#endif
 
 } // namespace membrane

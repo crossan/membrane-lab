@@ -1,0 +1,847 @@
+// The editor window on macOS: one AppKit view, drawn with Core Graphics.
+//
+// Exciters on the left (what drives the head), the membrane in the centre
+// (the head as it moves, everything on it where it sits, and the head's
+// settings), output on the right (what listens to it). Grid Budget, a CPU
+// setting, is in the Settings menu.
+//
+// Knobs: drag up and down (Shift for fine), scroll, double-click for the
+// default. Markers on the head: drag to move them. Every edit goes to the
+// plugin through EditorHost, which reports it to the host as a gesture.
+//
+// Main thread only. A 30 Hz timer reads the plugin's values and the newest
+// picture of the head, and redraws what changed.
+
+#import <AppKit/AppKit.h>
+
+#include "DrumEngine.h"
+#include "EditorBridge.h"
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+// Objective-C class names are process-wide: one per build, so two versions
+// loaded at once (a CLAP and an Audio Unit, or two builds) don't collide.
+#define MEMBRANE_CAT2(a, b) a##b
+#define MEMBRANE_CAT(a, b) MEMBRANE_CAT2(a, b)
+#ifndef MEMBRANE_OBJC_SUFFIX
+#define MEMBRANE_OBJC_SUFFIX dev
+#endif
+#define MembraneView MEMBRANE_CAT(MembraneView_, MEMBRANE_OBJC_SUFFIX)
+
+using namespace membrane;
+
+namespace {
+
+constexpr CGFloat kW = Editor::kWidth, kH = Editor::kHeight;
+
+NSColor* rgb(int r, int g, int b, CGFloat a = 1.0) {
+    return [NSColor colorWithSRGBRed:r / 255.0 green:g / 255.0 blue:b / 255.0 alpha:a];
+}
+
+// The palette: amber for what drives the head, teal for what listens to it.
+NSColor* ground() { return rgb(22, 24, 27); }
+NSColor* panel() { return rgb(30, 33, 37); }
+NSColor* line() { return rgb(44, 48, 54); }
+NSColor* ink() { return rgb(232, 234, 237); }
+NSColor* muted() { return rgb(160, 166, 174); }
+NSColor* amber() { return rgb(242, 165, 65); }
+NSColor* teal() { return rgb(79, 179, 191); }
+NSColor* stone() { return rgb(138, 144, 153); }
+NSColor* track() { return rgb(53, 58, 65); }
+
+enum class Tint { Amber, Teal, Ink, Stone };
+NSColor* colourOf(Tint t) {
+    switch (t) {
+    case Tint::Amber: return amber();
+    case Tint::Teal: return teal();
+    case Tint::Stone: return stone();
+    default: return ink();
+    }
+}
+
+void fillRound(NSRect r, CGFloat radius, NSColor* fill, NSColor* stroke = nil) {
+    NSBezierPath* p = [NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius];
+    [fill setFill];
+    [p fill];
+    if (stroke) {
+        [stroke setStroke];
+        p.lineWidth = 1.0;
+        [p stroke];
+    }
+}
+
+// Text in a box, aligned; shrunk (down to 8 pt) to fit on one line if `fit`.
+void text(NSString* s, NSRect r, CGFloat size, NSColor* colour, NSFontWeight weight = NSFontWeightRegular,
+          NSTextAlignment align = NSTextAlignmentLeft, bool fit = false, CGFloat kern = 0) {
+    NSFont* font = [NSFont monospacedDigitSystemFontOfSize:size weight:weight];
+    if (fit) {
+        for (CGFloat sz = size; sz >= 8.0; sz -= 0.5) {
+            font = [NSFont monospacedDigitSystemFontOfSize:sz weight:weight];
+            if ([s sizeWithAttributes:@{NSFontAttributeName : font, NSKernAttributeName : @(kern)}].width <= r.size.width) break;
+        }
+    }
+    NSMutableParagraphStyle* para = [[NSMutableParagraphStyle alloc] init];
+    para.alignment = align;
+    para.lineBreakMode = fit ? NSLineBreakByTruncatingTail : NSLineBreakByWordWrapping;
+    [s drawWithRect:r
+            options:NSStringDrawingUsesLineFragmentOrigin
+         attributes:@{NSFontAttributeName : font, NSForegroundColorAttributeName : colour,
+                      NSParagraphStyleAttributeName : para, NSKernAttributeName : @(kern)}];
+}
+
+// A point on a circle, angle in degrees counterclockwise from the right, in a
+// view whose y runs down.
+NSPoint polar(NSPoint c, CGFloat r, CGFloat degrees) {
+    const CGFloat a = degrees * M_PI / 180.0;
+    return NSMakePoint(c.x + r * std::cos(a), c.y - r * std::sin(a));
+}
+
+NSBezierPath* arc(NSPoint c, CGFloat r, CGFloat fromDeg, CGFloat toDeg) {
+    NSBezierPath* p = [NSBezierPath bezierPath];
+    const int steps = std::max(2, int(std::fabs(toDeg - fromDeg) / 3.0));
+    for (int i = 0; i <= steps; ++i) {
+        const NSPoint q = polar(c, r, fromDeg + (toDeg - fromDeg) * i / steps);
+        if (i == 0) [p moveToPoint:q];
+        else [p lineToPoint:q];
+    }
+    return p;
+}
+
+// ---- Layout ----
+
+struct Knob {
+    uint32_t id;
+    const char* label;
+    Tint tint;
+    NSRect slot; // the knob, its label and value
+    int card;
+    bool big = false;
+};
+
+struct Card {
+    const char* title;
+    NSRect frame;
+};
+
+enum CardId { cMallet, cBow, cActuator, cPlaying, cMembrane, cHead, cPitch, cBody, cPickups, cLevel, cCount };
+
+constexpr CGFloat kLeftX = 20, kLeftW = 340, kCentreX = 376, kCentreW = 508, kRightX = 900, kRightW = 300;
+constexpr CGFloat kCardH = 120;
+
+const NSRect kExciterRect = NSMakeRect(kLeftX, 78, kLeftW, 40);
+const NSRect kSettingsRect = NSMakeRect(kW - 20 - 96, 10, 96, 26);
+// The head: centre and radius on screen.
+const NSPoint kHeadCentre = NSMakePoint(kCentreX + 16 + 130, 78 + 15 + 130);
+constexpr CGFloat kHeadR = 130;
+
+Card kCards[cCount] = {
+    {"Mallet", NSMakeRect(kLeftX, 130, kLeftW, kCardH)},
+    {"Bow", NSMakeRect(kLeftX, 262, kLeftW, kCardH)},
+    {"Actuator", NSMakeRect(kLeftX, 394, kLeftW, kCardH)},
+    {"Playing", NSMakeRect(kLeftX, 526, kLeftW, 240)},
+    {"", NSMakeRect(kCentreX, 78, kCentreW, 290)},
+    {"Head", NSMakeRect(kCentreX, 380, kCentreW, kCardH)},
+    {"Pitch", NSMakeRect(kCentreX, 512, kCentreW, kCardH)},
+    {"Body and marble", NSMakeRect(kCentreX, 644, kCentreW, kCardH)},
+    {"Pickups", NSMakeRect(kRightX, 78, kRightW, kCardH)},
+    {"Level", NSMakeRect(kRightX, 210, kRightW, 556)},
+};
+
+const char* cardNote(int card) {
+    switch (card) {
+    case cActuator: return "driven by the sidechain";
+    case cPitch: return "notes, bend and MPE";
+    case cBody: return "air under the head, a ball on it";
+    case cPickups: return "two points, left and right";
+    default: return "";
+    }
+}
+
+std::vector<Knob> makeKnobs() {
+    std::vector<Knob> ks;
+    auto row = [&](int card, std::initializer_list<std::pair<uint32_t, const char*>> items, Tint tint) {
+        const NSRect f = kCards[card].frame;
+        const CGFloat inner = f.size.width - 24, w = inner / items.size();
+        int i = 0;
+        for (auto [id, label] : items) ks.push_back({id, label, tint, NSMakeRect(f.origin.x + 12 + w * i++, f.origin.y + 34, w, 80), card});
+    };
+    row(cMallet, {{kStrike, "Strike"}, {kHardness, "Hardness"}, {kMalletMass, "Mass"}, {kHitSpeed, "Hit Speed"}}, Tint::Amber);
+    row(cBow, {{kBowForce, "Force"}, {kBowSpeed, "Speed"}, {kBowPos, "Position"}, {kBowAngle, "Angle"}, {kBowRod, "Rod Mass"}}, Tint::Amber);
+    row(cActuator, {{kActDrive, "Drive"}, {kActPos, "Position"}, {kActAngle, "Angle"}, {kActPreload, "Preload"}, {kActResonance, "Resonance"}},
+        Tint::Amber);
+    row(cHead, {{kSize, "Size"}, {kTension, "Tension"}, {kDecay, "Decay"}, {kHfDamping, "HF Damping"}, {kStiffness, "Stiffness"}, {kStretch, "Stretch"}},
+        Tint::Ink);
+    row(cPitch, {{kKeyTrack, "Key Tracking"}, {kSizeTrack, "Size Tracking"}, {kRootKey, "Root Key"}, {kGlide, "Glide"}, {kBendRange, "Bend Range"}},
+        Tint::Ink);
+    row(cBody, {{kShellDepth, "Shell"}, {kPortSize, "Port"}, {kMarbleMass, "Marble"}, {kMarblePos, "Position"}, {kMarbleAngle, "Angle"},
+                {kTilt, "Tilt"}, {kTiltDirection, "Downhill"}},
+        Tint::Ink);
+    row(cPickups, {{kPickup, "Position"}, {kPickupAngle, "Angle"}, {kPickupSpread, "Spread"}, {kPortMic, "Port Mic"}}, Tint::Teal);
+    const NSRect level = kCards[cLevel].frame;
+    ks.push_back({kGain, "Output Gain", Tint::Teal, NSMakeRect(level.origin.x + 16, level.origin.y + 44, 110, 120), cLevel, true});
+    // Marble knobs are stone, the marble's colour on the head.
+    for (auto& k : ks)
+        if (k.id == kMarbleMass || k.id == kMarblePos || k.id == kMarbleAngle || k.id == kTilt || k.id == kTiltDirection) k.tint = Tint::Stone;
+    return ks;
+}
+
+// Things on the head that can be dragged.
+enum class HeadMark { Marble, Actuator, PickupLeft, PickupRight, Mallet, Bow, None };
+
+const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
+
+} // namespace
+
+@interface MembraneView : NSView
+@end
+
+@implementation MembraneView {
+@public
+    EditorHost* host_;
+    std::vector<Knob> knobs_;
+    double values_[kParamCount];
+    double drawn_[kParamCount];
+    NSTimer* timer_;
+    // The head's picture and how strongly to draw it.
+    HeadPicture picture_;
+    bool havePicture_;
+    float envelope_;
+    float meterLeft_, meterRight_;
+    int limiterHold_; // ticks the limiter light stays on
+    // Dragging.
+    int dragKnob_;
+    HeadMark dragMarker_;
+    uint32_t dragIds_[2];
+    int dragIdCount_;
+    CGFloat dragLastY_;
+    double dragValue_;
+}
+
+- (instancetype)initWithHost:(EditorHost*)host {
+    self = [super initWithFrame:NSMakeRect(0, 0, kW, kH)];
+    if (!self) return nil;
+    host_ = host;
+    knobs_ = makeKnobs();
+    for (uint32_t i = 0; i < kParamCount; ++i) values_[i] = drawn_[i] = host->paramValue(i);
+    havePicture_ = false;
+    envelope_ = 0;
+    meterLeft_ = meterRight_ = 0;
+    limiterHold_ = 0;
+    dragKnob_ = -1;
+    dragMarker_ = HeadMark::None;
+    dragIdCount_ = 0;
+    return self;
+}
+
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent*)event { return YES; }
+- (BOOL)isOpaque { return YES; }
+
+- (void)startTimer {
+    if (timer_) return;
+    __weak MembraneView* weakSelf = self;
+    timer_ = [NSTimer timerWithTimeInterval:1.0 / 30.0
+                                    repeats:YES
+                                      block:^(NSTimer*) { [weakSelf tick]; }];
+    [[NSRunLoop mainRunLoop] addTimer:timer_ forMode:NSRunLoopCommonModes];
+}
+
+- (void)stopTimer {
+    [timer_ invalidate];
+    timer_ = nil;
+}
+
+- (double)value:(uint32_t)id { return values_[id]; }
+
+// Read the plugin's values and the newest picture; redraw what changed.
+- (void)tick {
+    if (!host_) return;
+    bool changed = false;
+    for (uint32_t i = 0; i < kParamCount; ++i) {
+        values_[i] = host_->paramValue(i);
+        if (values_[i] != drawn_[i]) changed = true;
+    }
+    if (const HeadPicture* p = host_->newPicture()) {
+        picture_ = *p;
+        havePicture_ = true;
+        float top = 0;
+        for (float u : picture_.u) top = std::max(top, std::fabs(u));
+        envelope_ = std::max(top, envelope_);
+        meterLeft_ = std::max(meterLeft_, picture_.peakLeft);
+        meterRight_ = std::max(meterRight_, picture_.peakRight);
+        if (picture_.limiterGain < 0.999f) limiterHold_ = 15;
+    }
+    envelope_ *= 0.97f; // the picture's contrast follows the sound down over about a second
+    meterLeft_ *= 0.85f;
+    meterRight_ *= 0.85f;
+    if (limiterHold_ > 0) --limiterHold_;
+    if (changed) {
+        std::copy(values_, values_ + kParamCount, drawn_);
+        [self setNeedsDisplay:YES];
+    } else {
+        [self setNeedsDisplayInRect:kCards[cMembrane].frame];
+        [self setNeedsDisplayInRect:kCards[cLevel].frame];
+    }
+}
+
+// ---- Drawing ----
+
+- (void)drawRect:(NSRect)dirty {
+    [ground() setFill];
+    NSRectFill(dirty);
+    if (NSIntersectsRect(dirty, NSMakeRect(0, 0, kW, 48))) [self drawHeader];
+    text(@"EXCITERS", NSMakeRect(kLeftX, 56, 200, 16), 11, amber(), NSFontWeightSemibold, NSTextAlignmentLeft, false, 1.3);
+    text(@"MEMBRANE", NSMakeRect(kCentreX, 56, 200, 16), 11, ink(), NSFontWeightSemibold, NSTextAlignmentLeft, false, 1.3);
+    text(@"OUTPUT", NSMakeRect(kRightX, 56, 200, 16), 11, teal(), NSFontWeightSemibold, NSTextAlignmentLeft, false, 1.3);
+    if (NSIntersectsRect(dirty, kExciterRect)) [self drawExciter];
+    for (int c = 0; c < cCount; ++c)
+        if (NSIntersectsRect(dirty, kCards[c].frame)) [self drawCard:c];
+    for (std::size_t i = 0; i < knobs_.size(); ++i)
+        if (NSIntersectsRect(dirty, knobs_[i].slot)) [self drawKnob:knobs_[i]];
+}
+
+- (void)drawHeader {
+    text(@"MEMBRANE", NSMakeRect(20, 12, 200, 24), 18, ink(), NSFontWeightBold, NSTextAlignmentLeft, false, 1.0);
+    NSString* version = [NSString stringWithFormat:@"membrane-lab · %s", MEMBRANE_VERSION];
+    text(version, NSMakeRect(136, 17, 220, 16), 12, muted());
+    text(@"exciters drive the head  →  the head  →  pickups listen", NSMakeRect(380, 17, 460, 16), 12, muted(), NSFontWeightRegular,
+         NSTextAlignmentCenter);
+    fillRound(kSettingsRect, 7, panel(), line());
+    char budget[32];
+    host_->paramText(kGridBudget, values_[kGridBudget], budget, sizeof(budget));
+    text(@"Settings  ▾", NSInsetRect(kSettingsRect, 8, 5), 12, ink(), NSFontWeightMedium, NSTextAlignmentCenter);
+    text([NSString stringWithFormat:@"Grid Budget %s", budget], NSMakeRect(kSettingsRect.origin.x - 200, 17, 190, 16), 12, muted(),
+         NSFontWeightRegular, NSTextAlignmentRight);
+    [line() setFill];
+    NSRectFill(NSMakeRect(0, 47, kW, 1));
+}
+
+- (int)exciter { return int(std::lround(values_[kExciter])); }
+
+- (void)drawExciter {
+    fillRound(kExciterRect, 10, panel(), line());
+    NSString* names[3] = {@"Mallet", @"Bow", @"Mallet + Bow"};
+    const CGFloat w = (kExciterRect.size.width - 8) / 3;
+    for (int i = 0; i < 3; ++i) {
+        const NSRect r = NSMakeRect(kExciterRect.origin.x + 4 + w * i, kExciterRect.origin.y + 4, w - (i < 2 ? 4 : 0), 32);
+        const bool on = [self exciter] == i;
+        if (on) fillRound(r, 7, amber());
+        text(names[i], NSMakeRect(r.origin.x, r.origin.y + 8, r.size.width, 18), 13, on ? ground() : ink(), NSFontWeightSemibold,
+             NSTextAlignmentCenter);
+    }
+}
+
+- (bool)dimmed:(uint32_t)id card:(int)card {
+    const int ex = [self exciter];
+    if (card == cMallet) return ex == 1;
+    if (card == cBow) return ex == 0;
+    if (card == cActuator) return id != kActDrive && values_[kActDrive] <= 0;
+    switch (id) {
+    case kMarblePos:
+    case kMarbleAngle:
+    case kTilt:
+    case kTiltDirection: return values_[kMarbleMass] <= 0;
+    case kPortSize: return values_[kShellDepth] <= 0;
+    case kPortMic: return values_[kShellDepth] <= 0 || values_[kPortSize] <= 0;
+    case kGlide: return values_[kKeyTrack] <= 0;
+    case kRootKey: return values_[kKeyTrack] <= 0 && values_[kSizeTrack] <= 0;
+    default: return false;
+    }
+}
+
+- (NSString*)cardNoteFor:(int)card {
+    const int ex = [self exciter];
+    if (card == cMallet) return ex == 1 ? @"off" : @"strikes on each note";
+    if (card == cBow) return ex == 0 ? @"off" : @"while a key is held";
+    if (card == cActuator && values_[kActDrive] <= 0) return @"off: raise Drive";
+    return [NSString stringWithUTF8String:cardNote(card)];
+}
+
+- (void)drawCard:(int)c {
+    const NSRect f = kCards[c].frame;
+    fillRound(f, 10, panel(), line());
+    if (c == cMembrane) {
+        [self drawMembrane];
+        return;
+    }
+    const bool off = (c == cMallet && [self exciter] == 1) || (c == cBow && [self exciter] == 0);
+    text([NSString stringWithUTF8String:kCards[c].title], NSMakeRect(f.origin.x + 16, f.origin.y + 11, 200, 18), 13,
+         off ? muted() : ink(), NSFontWeightSemibold);
+    text([self cardNoteFor:c], NSMakeRect(f.origin.x + 150, f.origin.y + 13, f.size.width - 166, 16), 11, muted(), NSFontWeightRegular,
+         NSTextAlignmentRight);
+    if (c == cPlaying) [self drawPlaying];
+    if (c == cLevel) [self drawLevel];
+}
+
+- (void)drawKnob:(const Knob&)k {
+    const ParamSpec& s = kParams[k.id];
+    const double v = values_[k.id];
+    const double x = std::clamp((v - s.min) / (s.max - s.min), 0.0, 1.0);
+    const double zero = (s.min < 0 && s.max > 0) ? -s.min / (s.max - s.min) : 0.0; // bipolar knobs grow from 0
+    const CGFloat ring = k.big ? 30 : 19, disc = k.big ? 23 : 14;
+    const NSPoint c = NSMakePoint(NSMidX(k.slot), k.slot.origin.y + ring + 2);
+    NSGraphicsContext* g = [NSGraphicsContext currentContext];
+    [g saveGraphicsState];
+    if ([self dimmed:k.id card:k.card]) CGContextSetAlpha(g.CGContext, 0.4);
+    auto angle = [](double f) { return 225.0 - 270.0 * f; };
+    NSBezierPath* t = arc(c, ring, angle(0), angle(1));
+    t.lineWidth = k.big ? 5 : 4;
+    t.lineCapStyle = NSLineCapStyleRound;
+    [track() setStroke];
+    [t stroke];
+    if (std::fabs(x - zero) > 1e-6) {
+        NSBezierPath* a = arc(c, ring, angle(zero), angle(x));
+        a.lineWidth = t.lineWidth;
+        a.lineCapStyle = NSLineCapStyleRound;
+        [colourOf(k.tint) setStroke];
+        [a stroke];
+    }
+    NSBezierPath* d = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(c.x - disc, c.y - disc, 2 * disc, 2 * disc)];
+    [rgb(36, 40, 45) setFill];
+    [d fill];
+    [rgb(58, 63, 70) setStroke];
+    d.lineWidth = 1;
+    [d stroke];
+    NSBezierPath* pointer = [NSBezierPath bezierPath];
+    [pointer moveToPoint:polar(c, disc * 0.35, angle(x))];
+    [pointer lineToPoint:polar(c, disc * 0.85, angle(x))];
+    pointer.lineWidth = 2;
+    pointer.lineCapStyle = NSLineCapStyleRound;
+    [ink() setStroke];
+    [pointer stroke];
+    char value[64];
+    host_->paramText(k.id, v, value, sizeof(value));
+    const CGFloat below = c.y + ring + 6;
+    text([NSString stringWithUTF8String:k.label], NSMakeRect(k.slot.origin.x, below, k.slot.size.width, 14), 10.5, muted(),
+         NSFontWeightRegular, NSTextAlignmentCenter, true);
+    text([NSString stringWithUTF8String:value], NSMakeRect(k.slot.origin.x, below + 15, k.slot.size.width, 16), k.big ? 13 : 11.5, ink(),
+         NSFontWeightMedium, NSTextAlignmentCenter, true);
+    [g restoreGraphicsState];
+}
+
+// Where each marker sits, in units of the radius, and whether it is on.
+- (bool)marker:(HeadMark)m x:(double*)x y:(double*)y on:(bool*)on {
+    auto at = [&](double r, double deg) {
+        *x = r * std::cos(deg * M_PI / 180.0);
+        *y = r * std::sin(deg * M_PI / 180.0);
+    };
+    const double half = 0.5 * values_[kPickupSpread];
+    switch (m) {
+    case HeadMark::Marble:
+        *on = values_[kMarbleMass] > 0;
+        if (*on && havePicture_ && picture_.marbleOn) { // where it has rolled to
+            *x = picture_.marbleX;
+            *y = picture_.marbleY;
+        } else {
+            at(values_[kMarblePos], values_[kMarbleAngle]);
+        }
+        return true;
+    case HeadMark::Actuator:
+        *on = values_[kActDrive] > 0;
+        at(values_[kActPos], values_[kActAngle]);
+        return true;
+    case HeadMark::PickupLeft:
+        *on = true;
+        at(values_[kPickup], values_[kPickupAngle] - half);
+        return true;
+    case HeadMark::PickupRight:
+        *on = true;
+        at(values_[kPickup], values_[kPickupAngle] + half);
+        return true;
+    case HeadMark::Mallet:
+        *on = [self exciter] != 1;
+        at(values_[kStrike], 0.0);
+        return true;
+    case HeadMark::Bow:
+        *on = [self exciter] != 0;
+        at(values_[kBowPos], values_[kBowAngle]);
+        return true;
+    default: return false;
+    }
+}
+
+// The head is drawn mirrored left to right, as if seen from below, so the
+// left pickup (at Pickup Angle minus half the spread) is on the left and the
+// strike line points left.
+- (NSPoint)screenX:(double)x y:(double)y { return NSMakePoint(kHeadCentre.x - x * kHeadR, kHeadCentre.y - y * kHeadR); }
+
+- (void)drawHeadPicture {
+    constexpr int n = HeadPicture::kSide;
+    static unsigned char pixels[n * n * 4];
+    const float scale = std::max(envelope_, 1e-6f); // 1 µm: quieter than that is drawn flat
+    for (int i = 0; i < n * n; ++i) {
+        const float s = havePicture_ ? std::clamp(picture_.u[i] / scale, -1.0f, 1.0f) : 0.0f;
+        const float m = std::pow(std::fabs(s), 0.7f) * 0.85f;
+        // Base 38,42,48; up towards a warm light, down towards a cool shade.
+        const float tr = s > 0 ? 242 : 30, tg = s > 0 ? 196 : 92, tb = s > 0 ? 138 : 104;
+        pixels[4 * i + 0] = (unsigned char)(38 + (tr - 38) * m);
+        pixels[4 * i + 1] = (unsigned char)(42 + (tg - 42) * m);
+        pixels[4 * i + 2] = (unsigned char)(48 + (tb - 48) * m);
+        pixels[4 * i + 3] = 255;
+    }
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef bitmap = CGBitmapContextCreate(pixels, n, n, 8, n * 4, space, kCGImageAlphaNoneSkipLast);
+    CGImageRef image = CGBitmapContextCreateImage(bitmap);
+    CGContextRef cg = [NSGraphicsContext currentContext].CGContext;
+    CGContextSaveGState(cg);
+    CGContextAddEllipseInRect(cg, CGRectMake(kHeadCentre.x - kHeadR, kHeadCentre.y - kHeadR, 2 * kHeadR, 2 * kHeadR));
+    CGContextClip(cg);
+    CGContextSetInterpolationQuality(cg, kCGInterpolationHigh);
+    // The view is flipped: flip the image back so row 0 is at the top.
+    CGContextTranslateCTM(cg, 0, kHeadCentre.y + kHeadR);
+    CGContextScaleCTM(cg, 1, -1);
+    CGContextTranslateCTM(cg, 2 * kHeadCentre.x, 0); // mirrored left to right, like the markers
+    CGContextScaleCTM(cg, -1, 1);
+    CGContextDrawImage(cg, CGRectMake(kHeadCentre.x - kHeadR, 0, 2 * kHeadR, 2 * kHeadR), image);
+    CGContextRestoreGState(cg);
+    CGImageRelease(image);
+    CGContextRelease(bitmap);
+    CGColorSpaceRelease(space);
+}
+
+- (void)drawMembrane {
+    NSBezierPath* rim = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(kHeadCentre.x - kHeadR - 4, kHeadCentre.y - kHeadR - 4,
+                                                                         2 * kHeadR + 8, 2 * kHeadR + 8)];
+    [rgb(16, 18, 20) setFill];
+    [rim fill];
+    rim.lineWidth = 3;
+    [rgb(74, 80, 88) setStroke];
+    [rim stroke];
+    [self drawHeadPicture];
+    // The strike line: the mallet hits along it, and angles count from it.
+    NSBezierPath* strike = [NSBezierPath bezierPath];
+    [strike moveToPoint:kHeadCentre];
+    [strike lineToPoint:NSMakePoint(kHeadCentre.x - kHeadR, kHeadCentre.y)];
+    const CGFloat dash[2] = {6, 4};
+    [strike setLineDash:dash count:2 phase:0];
+    [[amber() colorWithAlphaComponent:0.45] setStroke];
+    [strike stroke];
+
+    const HeadMark order[] = {HeadMark::Marble, HeadMark::Actuator, HeadMark::PickupLeft, HeadMark::PickupRight, HeadMark::Mallet, HeadMark::Bow};
+    for (HeadMark m : order) {
+        double x, y;
+        bool on;
+        [self marker:m x:&x y:&y on:&on];
+        const NSPoint p = [self screenX:x y:y];
+        const NSRect r = NSMakeRect(p.x - 11, p.y - 11, 22, 22);
+        NSColor* colour = m == HeadMark::Marble ? stone() : (m == HeadMark::PickupLeft || m == HeadMark::PickupRight) ? teal() : amber();
+        const bool filled = m == HeadMark::Mallet || m == HeadMark::Marble || m == HeadMark::PickupLeft || m == HeadMark::PickupRight;
+        NSGraphicsContext* g = [NSGraphicsContext currentContext];
+        [g saveGraphicsState];
+        if (!on) CGContextSetAlpha(g.CGContext, 0.4);
+        NSBezierPath* shape = m == HeadMark::Actuator ? [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 1, 1) xRadius:5 yRadius:5]
+                                                    : [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(r, 1, 1)];
+        [(filled ? colour : panel()) setFill];
+        [shape fill];
+        shape.lineWidth = 2;
+        [colour setStroke];
+        [shape stroke];
+        NSString* tag = m == HeadMark::Marble ? @"" : m == HeadMark::Actuator ? @"A" : m == HeadMark::PickupLeft ? @"L"
+                      : m == HeadMark::PickupRight ? @"R" : m == HeadMark::Mallet ? @"M" : @"B";
+        text(tag, NSMakeRect(r.origin.x, r.origin.y + 4, 22, 14), 11, filled ? ground() : colour, NSFontWeightBold, NSTextAlignmentCenter);
+        [g restoreGraphicsState];
+    }
+    [self drawLegend];
+}
+
+- (void)drawLegend {
+    const CGFloat x = kCentreX + 16 + 260 + 24, w = kCentreX + kCentreW - 16 - x;
+    CGFloat y = kCards[cMembrane].frame.origin.y + 16;
+    // The head now: notes, tracking and bends move it.
+    const double radius = havePicture_ && picture_.cells > 0 ? picture_.radius : values_[kSize] * 1e-2;
+    const double speed = havePicture_ && picture_.cells > 0 ? picture_.waveSpeed : values_[kTension];
+    const double hz = 2.404825557695773 * speed / (2.0 * M_PI * radius);
+    text([NSString stringWithFormat:@"%.0f cm across · %.0f m/s", radius * 200.0, speed], NSMakeRect(x, y, w, 16), 12, ink());
+    y += 18;
+    NSString* grid = havePicture_ && picture_.cells > 0 ? [NSString stringWithFormat:@" · grid %d across", picture_.cells] : @"";
+    text([NSString stringWithFormat:@"about %.0f Hz%@", hz, grid], NSMakeRect(x, y, w, 16), 12, muted());
+    y += 28;
+    [line() setFill];
+    NSRectFill(NSMakeRect(x, y, w, 1));
+    y += 12;
+    auto where = [&](double r, double deg) {
+        if (r < 0.005) return [NSString stringWithFormat:@"centre"];
+        return [NSString stringWithFormat:@"%.0f%% · %.0f°", r * 100.0, deg];
+    };
+    const int ex = [self exciter];
+    struct Row { NSString* name; NSString* place; NSColor* colour; bool filled; };
+    const Row rows[] = {
+        {@"Mallet", ex == 1 ? @"off" : where(values_[kStrike], 0), amber(), true},
+        {@"Bow", ex == 0 ? @"off" : where(values_[kBowPos], values_[kBowAngle]), amber(), false},
+        {@"Actuator", values_[kActDrive] <= 0 ? @"off" : where(values_[kActPos], values_[kActAngle]), amber(), false},
+        {@"Marble", values_[kMarbleMass] <= 0 ? @"off" : where(values_[kMarblePos], values_[kMarbleAngle]), stone(), true},
+        {@"Pickups", [NSString stringWithFormat:@"%.0f%% · %.0f° ± %.0f°", values_[kPickup] * 100.0, values_[kPickupAngle],
+                                                0.5 * values_[kPickupSpread]],
+         teal(), true},
+    };
+    for (const Row& r : rows) {
+        NSBezierPath* dot = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x + 1, y + 3, 10, 10)];
+        dot.lineWidth = 2;
+        [r.colour setStroke];
+        if (r.filled) {
+            [r.colour setFill];
+            [dot fill];
+        }
+        [dot stroke];
+        text(r.name, NSMakeRect(x + 18, y, 70, 16), 12, ink());
+        text(r.place, NSMakeRect(x + 80, y, w - 80, 16), 12, muted(), NSFontWeightRegular, NSTextAlignmentRight, true);
+        y += 22;
+    }
+    text(@"Drag the markers to move them. The head shows its own motion as it sounds.", NSMakeRect(x, kCards[cMembrane].frame.origin.y + 222, w, 56),
+         11, muted());
+}
+
+- (void)drawPlaying {
+    const NSRect f = kCards[cPlaying].frame;
+    const int ex = [self exciter];
+    NSMutableString* s = [NSMutableString string];
+    if (ex == 0) [s appendString:@"Each note strikes the head. Velocity sets how hard: Hit Speed is a full-velocity hit.\n\n"];
+    if (ex == 2) [s appendString:@"Each note strikes the head, then bows it for as long as the key is held.\n\n"];
+    if (ex >= 1) {
+        if (ex == 1) [s appendString:@"Hold a key and the bow draws through the head; let go and it lifts.\n\n"];
+        [s appendString:@"Velocity sets the bow's force until you press into the key: then pressure does, down to lifting it. "
+                        @"Slide (MPE Y) sets its speed, from still to twice Bow Speed.\n\n"];
+    }
+    [s appendString:@"Pitch bend and MPE pitch tune the head. One head: a new note retunes the ringing drum.\n\n"];
+    [s appendString:values_[kActDrive] > 0 ? @"The actuator plays whatever arrives at the sidechain input, no note needed."
+                                           : @"Raise Actuator Drive to play the head from the sidechain input."];
+    text(s, NSMakeRect(f.origin.x + 16, f.origin.y + 38, f.size.width - 32, f.size.height - 48), 12, muted());
+}
+
+- (void)drawLevel {
+    const NSRect f = kCards[cLevel].frame;
+    // Meters, left and right, -48 to 0 dBFS.
+    const CGFloat mx = f.origin.x + 150, top = f.origin.y + 44, h = 300;
+    const float peaks[2] = {meterLeft_, meterRight_};
+    for (int ch = 0; ch < 2; ++ch) {
+        const NSRect bar = NSMakeRect(mx + ch * 22, top, 14, h);
+        fillRound(bar, 3, rgb(16, 18, 20));
+        const float db = peaks[ch] > 0 ? 20.0f * std::log10(peaks[ch]) : -100.0f;
+        const CGFloat level = std::clamp((db + 48.0f) / 48.0f, 0.0f, 1.0f) * h;
+        if (level > 0) fillRound(NSMakeRect(bar.origin.x, top + h - level, 14, level), 3, db > -1.0f ? amber() : teal());
+        text(ch ? @"R" : @"L", NSMakeRect(bar.origin.x, top + h + 6, 14, 14), 10.5, muted(), NSFontWeightRegular, NSTextAlignmentCenter);
+    }
+    const int marks[] = {0, -6, -12, -24, -48};
+    for (int m : marks) {
+        const CGFloat y = top + h * (-m / 48.0) - 7;
+        text([NSString stringWithFormat:@"%d", m], NSMakeRect(mx + 50, y, 40, 14), 10, muted());
+    }
+    // The safety limiter's light.
+    const CGFloat ly = top + h + 40;
+    const bool on = limiterHold_ > 0;
+    NSBezierPath* light = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(f.origin.x + 16, ly + 3, 10, 10)];
+    [(on ? amber() : rgb(58, 63, 70)) setFill];
+    [light fill];
+    text(on ? @"Safety limiter acting" : @"Safety limiter idle", NSMakeRect(f.origin.x + 34, ly, 220, 16), 12, on ? ink() : muted());
+    text(@"Holds the output under 0 dBFS. Ordinary playing never reaches it; if it lights often, lower Output Gain or Hit Speed.",
+         NSMakeRect(f.origin.x + 16, ly + 24, f.size.width - 32, 48), 11, muted());
+    const bool awake = havePicture_ && picture_.awake;
+    text(awake ? @"Sounding" : @"Asleep: no CPU until the next note", NSMakeRect(f.origin.x + 16, f.origin.y + f.size.height - 30, f.size.width - 32, 16),
+         11, muted());
+}
+
+// ---- Mouse ----
+
+- (int)knobAt:(NSPoint)p {
+    for (std::size_t i = 0; i < knobs_.size(); ++i) {
+        const Knob& k = knobs_[i];
+        const NSRect hit = NSMakeRect(k.slot.origin.x, k.slot.origin.y, k.slot.size.width, k.big ? 120 : 76);
+        if (NSPointInRect(p, hit)) return int(i);
+    }
+    return -1;
+}
+
+- (HeadMark)markerAt:(NSPoint)p {
+    const HeadMark order[] = {HeadMark::Bow, HeadMark::Mallet, HeadMark::PickupRight, HeadMark::PickupLeft, HeadMark::Actuator, HeadMark::Marble};
+    for (HeadMark m : order) {
+        double x, y;
+        bool on;
+        [self marker:m x:&x y:&y on:&on];
+        const NSPoint q = [self screenX:x y:y];
+        if (std::hypot(p.x - q.x, p.y - q.y) <= 13) return m;
+    }
+    return HeadMark::None;
+}
+
+// Start a drag that edits one parameter, or two (second < 0: none).
+- (void)begin:(uint32_t)first and:(int)second {
+    dragIdCount_ = 0;
+    dragIds_[dragIdCount_++] = first;
+    if (second >= 0) dragIds_[dragIdCount_++] = uint32_t(second);
+    for (int i = 0; i < dragIdCount_; ++i) host_->beginEdit(dragIds_[i]);
+}
+
+- (void)endDrag {
+    for (int i = 0; i < dragIdCount_; ++i) host_->endEdit(dragIds_[i]);
+    dragIdCount_ = 0;
+    dragKnob_ = -1;
+    dragMarker_ = HeadMark::None;
+}
+
+- (void)set:(uint32_t)id to:(double)v {
+    const ParamSpec& s = kParams[id];
+    v = std::clamp(v, s.min, s.max);
+    if (id == kRootKey || id == kBendRange || id == kExciter) v = std::round(v);
+    values_[id] = v;
+    host_->edit(id, v);
+    [self setNeedsDisplay:YES];
+}
+
+- (void)setOnce:(uint32_t)id to:(double)v {
+    host_->beginEdit(id);
+    [self set:id to:v];
+    host_->endEdit(id);
+}
+
+- (void)mouseDown:(NSEvent*)event {
+    const NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    if (NSPointInRect(p, kSettingsRect)) {
+        [self showSettings:event];
+        return;
+    }
+    if (NSPointInRect(p, kExciterRect)) {
+        const int i = std::clamp(int((p.x - kExciterRect.origin.x) / (kExciterRect.size.width / 3)), 0, 2);
+        [self setOnce:kExciter to:i];
+        return;
+    }
+    const HeadMark m = [self markerAt:p];
+    if (m != HeadMark::None) {
+        dragMarker_ = m;
+        switch (m) {
+        case HeadMark::Mallet: [self begin:kStrike and:-1]; break;
+        case HeadMark::Bow: [self begin:kBowPos and:kBowAngle]; break;
+        case HeadMark::Actuator: [self begin:kActPos and:kActAngle]; break;
+        case HeadMark::Marble: [self begin:kMarblePos and:kMarbleAngle]; break;
+        default: [self begin:kPickup and:kPickupAngle]; break;
+        }
+        return;
+    }
+    const int k = [self knobAt:p];
+    if (k < 0) return;
+    const uint32_t id = knobs_[k].id;
+    if (event.clickCount == 2) {
+        [self setOnce:id to:kParams[id].def];
+        return;
+    }
+    dragKnob_ = k;
+    dragLastY_ = p.y;
+    dragValue_ = values_[id];
+    [self begin:id and:-1];
+}
+
+- (void)mouseDragged:(NSEvent*)event {
+    const NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    if (dragKnob_ >= 0) {
+        const uint32_t id = knobs_[dragKnob_].id;
+        const ParamSpec& s = kParams[id];
+        const double perPoint = (s.max - s.min) / ((event.modifierFlags & NSEventModifierFlagShift) ? 2000.0 : 200.0);
+        dragValue_ = std::clamp(dragValue_ + (dragLastY_ - p.y) * perPoint, s.min, s.max);
+        dragLastY_ = p.y;
+        [self set:id to:dragValue_];
+        return;
+    }
+    if (dragMarker_ == HeadMark::None) return;
+    const double x = (kHeadCentre.x - p.x) / kHeadR, y = (kHeadCentre.y - p.y) / kHeadR; // mirrored: see screenX
+    const double r = std::hypot(x, y);
+    double deg = std::atan2(y, x) * 180.0 / M_PI;
+    if (deg < 0) deg += 360.0;
+    switch (dragMarker_) {
+    case HeadMark::Mallet: [self set:kStrike to:std::max(0.0, x)]; break; // along the strike line
+    case HeadMark::Bow:
+        [self set:kBowPos to:r];
+        if (r > 0.01) [self set:kBowAngle to:deg];
+        break;
+    case HeadMark::Actuator:
+        [self set:kActPos to:r];
+        if (r > 0.01) [self set:kActAngle to:deg];
+        break;
+    case HeadMark::Marble:
+        [self set:kMarblePos to:r];
+        if (r > 0.01) [self set:kMarbleAngle to:deg];
+        break;
+    case HeadMark::PickupLeft:
+    case HeadMark::PickupRight: {
+        // The pair keeps its spread; the one dragged follows the mouse.
+        [self set:kPickup to:r];
+        double centre = deg + (dragMarker_ == HeadMark::PickupLeft ? 0.5 : -0.5) * values_[kPickupSpread];
+        if (centre > 270.0) centre -= 360.0;
+        if (r > 0.01) [self set:kPickupAngle to:centre];
+        break;
+    }
+    default: break;
+    }
+}
+
+- (void)mouseUp:(NSEvent*)event { [self endDrag]; }
+
+- (void)scrollWheel:(NSEvent*)event {
+    const int k = [self knobAt:[self convertPoint:event.locationInWindow fromView:nil]];
+    if (k < 0) return;
+    const uint32_t id = knobs_[k].id;
+    const ParamSpec& s = kParams[id];
+    const double delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY * 0.002 : event.scrollingDeltaY * 0.02;
+    [self setOnce:id to:values_[id] + delta * (s.max - s.min)];
+}
+
+// ---- Settings ----
+
+- (void)showSettings:(NSEvent*)event {
+    NSMenu* menu = [[NSMenu alloc] initWithTitle:@"Settings"];
+    NSMenuItem* head = [menu addItemWithTitle:@"Grid Budget (CPU per instance)" action:nil keyEquivalent:@""];
+    head.enabled = NO;
+    for (uint32_t k : kGridBudgetChoices) {
+        NSString* title = k == 20 ? [NSString stringWithFormat:@"%uk points (default)", k] : [NSString stringWithFormat:@"%uk points", k];
+        NSMenuItem* item = [menu addItemWithTitle:title action:@selector(chooseBudget:) keyEquivalent:@""];
+        item.target = self;
+        item.tag = k;
+        item.state = std::fabs(values_[kGridBudget] - k) < 0.5 ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem* note = [menu addItemWithTitle:@"Lower it to run more instances; raise it for big drums' detail." action:nil keyEquivalent:@""];
+    note.enabled = NO;
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(kSettingsRect.origin.x, NSMaxY(kSettingsRect) + 4) inView:self];
+}
+
+- (void)chooseBudget:(NSMenuItem*)item { [self setOnce:kGridBudget to:double(item.tag)]; }
+
+@end
+
+namespace membrane {
+
+namespace {
+
+class MacEditor final : public Editor {
+public:
+    explicit MacEditor(EditorHost& host) : view_([[MembraneView alloc] initWithHost:&host]) {}
+    ~MacEditor() override {
+        [view_ stopTimer];
+        view_->host_ = nullptr;
+        [view_ removeFromSuperview];
+    }
+    bool attach(void* parent) override {
+        NSView* p = (__bridge NSView*)parent;
+        if (!p) return false;
+        [p addSubview:view_];
+        [view_ setFrame:NSMakeRect(0, 0, kW, kH)];
+        return true;
+    }
+    void show() override {
+        view_.hidden = NO;
+        [view_ startTimer];
+    }
+    void hide() override {
+        [view_ stopTimer];
+        view_.hidden = YES;
+    }
+
+private:
+    MembraneView* view_;
+};
+
+} // namespace
+
+Editor* makeEditor(EditorHost& host) { return new MacEditor(host); }
+
+} // namespace membrane

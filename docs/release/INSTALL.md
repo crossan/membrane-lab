@@ -80,8 +80,8 @@ Delete `Membrane.component` from `~/Library/Audio/Plug-Ins/Components/` and
 ## Getting started
 
 Open `Manual.html` in your browser. "Quick start" gets you a sound in a
-minute, and "Things to try" has some starting points. There is no editor
-window yet: your host shows Membrane's controls as a list of parameters.
+minute, and "Things to try" has some starting points. "The window"
+explains Membrane's window: you can drag things around on the drum head.
 
 To try the actuator, set **Actuator Drive** above "none", then send audio to
 Membrane's sidechain input. In Logic, choose the source in the **Side Chain**
@@ -97,7 +97,8 @@ bow presses and sliding your finger up and down sets its speed.
 - **Anything that breaks:** crashes, silence when there should be sound,
   sudden loud bursts, clicks, or a drum that never stops.
 - **CPU:** how many instances you could run before trouble, and on which
-  Mac. Lowering **Grid Budget** reduces CPU; tell me if you needed to.
+  Mac. Lowering **Grid Budget** (in the window's **Settings** menu) reduces
+  CPU; tell me if you needed to.
 - **Sound:** settings that sound great, and settings that sound wrong or
   unlike a drum when they shouldn't.
 - **Controls:** anything whose name, range or behaviour was confusing, and

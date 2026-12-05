@@ -43,6 +43,10 @@ for b in "$out/Membrane.clap" "$out/Membrane.component"; do
     [ "$(lipo -archs "$binary")" = "arm64" ] || { echo "error: $b isn't arm64-only" >&2; exit 1; }
     plist=$(plutil -extract CFBundleShortVersionString raw "$b/Contents/Info.plist")
     [ "$plist" = "$version" ] || { echo "error: $b says version $plist, expected $version" >&2; exit 1; }
+    case "$b" in *.component) # without AudioComponents, macOS doesn't see the Audio Unit at all
+        plutil -extract AudioComponents raw "$b/Contents/Info.plist" > /dev/null 2>&1 ||
+            { echo "error: $b's Info.plist has no AudioComponents" >&2; exit 1; } ;;
+    esac
     # Seal the whole bundle afresh, without this Mac's extended attributes.
     xattr -cr "$b"
     codesign --force --deep --sign - --timestamp=none "$b"

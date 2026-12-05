@@ -1,12 +1,15 @@
 #pragma once
 
-// CLAP wrapper around DrumEngine: note and audio ports, parameters, state.
+// CLAP wrapper around DrumEngine: note and audio ports, parameters, state,
+// and the editor window (see EditorBridge.h).
 
 #include "DrumEngine.h"
+#include "EditorBridge.h"
 
 #include <clap/helpers/plugin.hh>
 
 #include <atomic>
+#include <memory>
 
 namespace membrane {
 
@@ -18,7 +21,7 @@ using PluginBase = clap::helpers::Plugin<clap::helpers::MisbehaviourHandler::Ter
                                          clap::helpers::CheckingLevel::Maximal>;
 #endif
 
-class MembranePlugin final : public PluginBase {
+class MembranePlugin final : public PluginBase, private EditorHost {
 public:
     static const clap_plugin_descriptor* descriptor();
     explicit MembranePlugin(const clap_host* host);
@@ -52,7 +55,34 @@ protected:
     bool stateSave(const clap_ostream* stream) noexcept override;
     bool stateLoad(const clap_istream* stream) noexcept override;
 
+    // The editor: a Cocoa view on macOS, embedded in the host's window.
+    bool implementsGui() const noexcept override;
+    bool guiIsApiSupported(const char* api, bool isFloating) noexcept override;
+    bool guiGetPreferredApi(const char** api, bool* isFloating) noexcept override;
+    bool guiCreate(const char* api, bool isFloating) noexcept override;
+    void guiDestroy() noexcept override;
+    bool guiSetParent(const clap_window* window) noexcept override;
+    bool guiSetScale(double) noexcept override { return false; } // Cocoa works in points
+    bool guiGetSize(uint32_t* width, uint32_t* height) noexcept override;
+    bool guiAdjustSize(uint32_t* width, uint32_t* height) noexcept override { return guiGetSize(width, height); }
+    bool guiShow() noexcept override;
+    bool guiHide() noexcept override;
+
 private:
+    // EditorHost: what the window asks of the plugin (main thread).
+    double paramValue(uint32_t id) const override;
+    void paramText(uint32_t id, double value, char* text, uint32_t size) const override;
+    void beginEdit(uint32_t id) override;
+    void edit(uint32_t id, double value) override;
+    void endEdit(uint32_t id) override;
+    const HeadPicture* newPicture() override;
+
+    // Apply the window's edits and tell the host about them (audio thread,
+    // or a parameter flush).
+    void applyEdits(const clap_output_events* out) noexcept;
+    // After rendering a block: meters, and a new picture now and then.
+    void observe(const float* left, const float* right, uint32_t frames) noexcept;
+
     void handleEvent(const clap_event_header* e) noexcept;
     void setParam(uint32_t id, double value) noexcept;
     void pullParamsFromMainThread() noexcept;
@@ -64,6 +94,14 @@ private:
     std::atomic<double> shown_[kParamCount];
     std::atomic<uint32_t> paramsVersion_{0};
     uint32_t appliedVersion_ = 0;
+
+    std::unique_ptr<Editor> editor_;
+    EditQueue edits_;
+    TripleBuffer<HeadPicture> pictures_;
+    std::atomic<bool> showing_{false}; // the window is open: make pictures
+    double sampleRate_ = 48000.0;
+    uint32_t sincePicture_ = 0;        // samples
+    float peakLeft_ = 0, peakRight_ = 0;
 };
 
 } // namespace membrane
