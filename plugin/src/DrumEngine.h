@@ -180,6 +180,8 @@ public:
         applyBow(true);
         bowEase_ = 1.0 - std::exp(-1.0 / (kBowEaseTime * sampleRate_));
         bowForce_ = bowSpeed_ = 0.0;
+        limitGain_ = 1.0f;
+        limitRelease_ = static_cast<float>(1.0 - std::exp(-1.0 / (kLimitRelease * sampleRate_)));
         gridPending_ = false;
         asleep_ = true;
     }
@@ -377,6 +379,7 @@ public:
         }
         const float gain = static_cast<float>(kOutputScale * std::pow(10.0, values_[kGain] / 20.0));
         float peak = 0.0f;
+        bool broken = false;
         hit_.fresh = false;
         for (uint32_t done = 0; done < frames;) {
             // While gliding, retune every kGlideChunk samples.
@@ -394,14 +397,33 @@ public:
                 if (bowed) easeBow(bowTarget, speedTarget);
                 const float head = scene_->step();
                 const float mic = port ? portGain * static_cast<float>(air.portVelocity()) : 0.0f; // the same frame
-                const float l = (head + mic) * gain;
-                const float r = (drum.velocityAt(right_) + mic) * gain;
+                float l = (head + mic) * gain;
+                float r = (drum.velocityAt(right_) + mic) * gain;
+                const float level = std::max(std::fabs(l), std::fabs(r));
+                if (!std::isfinite(level)) { // a fault, not a sound: never let it out
+                    l = r = 0.0f;
+                    broken = true;
+                }
+                // Safety limiter, both channels together: the gain drops at
+                // once to keep the peak at the ceiling, then recovers.
+                limitGain_ += limitRelease_ * (1.0f - limitGain_);
+                if (level * limitGain_ > kCeiling) limitGain_ = kCeiling / level;
+                if (broken) limitGain_ = 1.0f;
+                l *= limitGain_;
+                r *= limitGain_;
+                minLimitGain_ = std::min(minLimitGain_, limitGain_);
                 left[n] = l;
                 right[n] = r;
                 peak = std::max(peak, std::max(std::fabs(l), std::fabs(r)));
             }
             if (gliding_) advanceGlide(end - done);
             done = end;
+            if (broken) { // silence the rest and start the head again from rest
+                std::fill(left + done, left + frames, 0.0f);
+                std::fill(right + done, right + frames, 0.0f);
+                choke();
+                return;
+            }
         }
         if (driven) scene_->drive(0.0);
         // Once the mallet has gone, the bow has lifted, the sidechain is silent
@@ -423,6 +445,13 @@ public:
     }
 
     bool asleep() const { return asleep_; }
+    // The lowest gain the safety limiter has applied since the last call: 1
+    // if it never acted. For tests.
+    float takeMinLimitGain() {
+        const float g = minLimitGain_;
+        minLimitGain_ = 1.0f;
+        return g;
+    }
 
     // The head the current settings describe (gridScale 1: the grid is chosen
     // by wantedCells()).
@@ -653,6 +682,10 @@ private:
     static constexpr int kMaxHeld = 16;
     static constexpr double kBowEaseTime = 0.005; // s, time constant: settled in about 20 ms
     static constexpr float kQuiet = 1e-6f; // -120 dBFS
+    // The safety limiter: a ceiling just under 0 dBFS, which a default hit
+    // (-7 dBFS) never reaches, and a 50 ms recovery.
+    static constexpr float kCeiling = 0.97f;     // -0.26 dBFS
+    static constexpr double kLimitRelease = 0.05; // s, time constant
     static constexpr double kDegree = 3.141592653589793 / 180.0;
 
     // Tension's wave speed moved by `semitones`, kept within reach of the grid:
@@ -713,6 +746,7 @@ private:
     double pressure_ = -1.0, brightness_ = -1.0; // the newest note's, 0..1; -1 until it sends one
     double bowForce_ = 0.0, bowSpeed_ = 0.0;     // N, m/s, eased
     double bowEase_ = 1.0;                       // per sample
+    float limitGain_ = 1.0f, limitRelease_ = 1.0f, minLimitGain_ = 1.0f;
 };
 
 } // namespace membrane

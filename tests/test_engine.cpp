@@ -853,8 +853,34 @@ void sizeTrackingFollowsNotes() {
     check(finite, "a bowed head too small for its grid stays finite (cells)", c.membrane()->cells());
 }
 
+// The safety limiter leaves ordinary playing alone and holds a deafening
+// setting (a heavy, fast, hard mallet on a tiny head, +24 dB) under 0 dBFS,
+// then lets go again.
+void safetyLimiter() {
+    DrumEngine e;
+    e.activate(48000.0);
+    peakOfHit(e, 1.0);
+    const float ordinary = e.takeMinLimitGain();
+    check(ordinary == 1.0f, "a full-velocity default hit never touches the limiter (gain)", ordinary);
+
+    for (auto [id, v] : {std::pair{membrane::kSize, 5.0}, {membrane::kTension, 300.0}, {membrane::kMalletMass, 50.0},
+                         {membrane::kHitSpeed, 10.0}, {membrane::kHardness, 10.0}, {membrane::kGain, 24.0},
+                         {membrane::kDecay, 0.3}})
+        e.setParam(id, v);
+    const double loud = peakOfHit(e, 1.0, 0.3);
+    const float squeezed = e.takeMinLimitGain();
+    std::printf("      deafening hit: limited to %.2f dBFS, gain down to %.1f dB\n", 20 * std::log10(loud), 20 * std::log10(squeezed));
+    check(loud <= 0.97 + 1e-6 && squeezed < 0.5f, "a deafening hit is held under the ceiling (peak)", loud);
+    renderSeconds(e, 1.0);
+    e.takeMinLimitGain();
+    renderSeconds(e, 0.01);
+    const float after = e.takeMinLimitGain();
+    check(after > 0.999f, "and the limiter lets go once it has passed (gain)", after);
+}
+
 int main() {
     defaultHitLevel();
+    safetyLimiter();
     audioThreadDoesNotAllocate();
     gridRespectsPointBudget();
     headSettingsBendTheRing();

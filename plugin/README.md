@@ -200,6 +200,17 @@ speed needs enough force to grip: at the default 0.2 m/s, 2 N plays the
 default head at about −32 dBFS rms and 8 N at −12. Bowing costs no
 measurable CPU.
 
+**Safety limiter.** Always on, after Output Gain: both channels share one
+gain, which drops at once to keep the peak at 0.97 (−0.26 dBFS) and recovers
+with a 50 ms time constant. With no lookahead it adds no latency; a limited
+hit is squashed, not smoothed, which is fine for a safety net. A default
+full-velocity hit (−7 dBFS) never reaches it; the tests check that, and that
+a 50 g mallet at 10 m/s on a 5 cm head at +24 dB stays under the ceiling.
+Settings at the extremes can otherwise reach +60 dBFS and beyond (a light,
+fast head with few grid points takes up the mallet's whole momentum). A
+non-finite sample, which should never happen, is replaced with silence and
+the drum is choked.
+
 **Stretch** makes the tension rise as the head bulges, so a hard hit starts
 sharp and glides down as it decays, and a soft hit hardly bends. The knob is
 cubic: 21.5% is a real Mylar head, where only a slack head hit hard bends

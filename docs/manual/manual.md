@@ -167,6 +167,13 @@ speed and **pitch** (MPE X) still tunes the head. See the Bow appendix.
 | Output Gain | −36 to +24 dB | 0 dB | Level. A full-velocity default hit peaks near −7 dBFS. |
 | Grid Budget | 2k–60k points | 20k | A CPU limit. See below. |
 
+A **safety limiter** sits at the output, always on. It keeps the peak just
+under 0 dBFS, whatever the settings. Normal playing never reaches it: a
+full-velocity default hit peaks near −7 dBFS. It is there for the extremes,
+such as a heavy, fast mallet on a tiny head with the gain turned up. If you
+hear a hit squashed flat, lower Output Gain or Hit Speed rather than relying
+on it.
+
 ## CPU and Grid Budget
 
 The simulation divides the head into a grid of points and computes each one
@@ -199,8 +206,9 @@ second, so idle instances cost almost nothing.
 - **Very low or very high notes have limits.** Key Tracking can move the
   tension only so far: within two octaves of the Tension range. Size
   Tracking keeps the head between 2.5 and 60 cm. Very high pitches on a
-  small drum get thin, and hard hits on a very small head get very loud:
-  lower Hit Speed or Output Gain for the top of the keyboard.
+  small drum get thin, and hard hits on a very small head get very loud.
+  The safety limiter keeps them under 0 dBFS, but squashes them: lower Hit
+  Speed or Output Gain for the top of the keyboard.
 - **The bow is one bow.** Like the head, it plays one note at a time: the
   newest key you hold. Let that go and the bow goes back to the key still
   held before it.
