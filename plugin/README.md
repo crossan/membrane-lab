@@ -12,7 +12,16 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release   # fetches the CLAP SDK
 cmake --build build
 ctest --test-dir build --output-on-failure
 cmake --build build --target install-clap                # -> ~/Library/Audio/Plug-Ins/CLAP/Membrane.clap
+cmake --build build --target install-au                  # -> ~/Library/Audio/Plug-Ins/Components/Membrane.component
+auval -strict -v aumu Mbrn Mlab                          # Apple's Audio Unit validation, once installed
 ```
+
+**Audio Unit.** `Membrane.component` (AUv2, for Logic) is the same plugin:
+the plugin code is compiled once (`membrane-plugin`) and linked into both the
+CLAP and the Audio Unit, which clap-wrapper (v0.18.0, fetched at configure
+time with Apple's AudioUnitSDK) presents to the host. It is a music device
+(`aumu`, subtype `Mbrn`, manufacturer `Mlab`) with the sidechain as an input
+bus. It passes `auval -strict`. `-DMEMBRANE_BUILD_AU=OFF` skips it.
 
 Then rescan plugins in Bitwig. The bundle is ad-hoc signed, which is enough
 on your own Mac. `-DMEMBRANE_BUILD_PLUGIN=OFF` skips the plugin and its
@@ -27,10 +36,10 @@ scripts/make-release.sh
 builds in `build-release/` for macOS 13 or later (the everyday build runs only
 on the macOS it was built on), runs the tests and clap-validator, and writes
 `dist/Membrane-<version>-macOS13-arm64.zip` and nothing else. The zip holds the
-plugin, `Manual.html` (`docs/manual/`) and `Install and testing.html`
+CLAP, the Audio Unit, `Manual.html` (`docs/manual/`) and `Install and testing.html`
 (`docs/release/INSTALL.md`), turned into HTML by `scripts/md2html.py` with the
 version filled in. It refuses a bundle that needs a newer macOS, isn't
-arm64-only or carries another version, then signs it ad hoc afresh. Without a
+arm64-only or carries another version, then signs each ad hoc afresh. Without a
 Developer ID, the tester removes the quarantine flag once, as the install
 guide explains. The version comes from `project()` in `CMakeLists.txt`: raise
 it for each package, so reports name the build.

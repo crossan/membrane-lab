@@ -1,6 +1,7 @@
 #!/bin/sh
 # Build a test release for other Macs: dist/Membrane-<version>-macOS13-arm64.zip,
-# holding Membrane.clap, Manual.html and "Install and testing.html".
+# holding Membrane.clap, Membrane.component (the Audio Unit, for Logic),
+# Manual.html and "Install and testing.html".
 #
 # The release build has its own build directory and runs on macOS 13 or later
 # (the everyday build targets the macOS it is built on). It must pass every
@@ -20,6 +21,7 @@ cmake --build build-release
 ctest --test-dir build-release --output-on-failure
 
 bundle=build-release/plugin/Membrane.clap
+component=build-release/plugin/Membrane.component
 validator=${CLAP_VALIDATOR:-$HOME/bin/clap-validator}
 if [ -x "$validator" ]; then
     "$validator" validate "$bundle" > /dev/null 2>&1 || { echo "error: clap-validator failed on $bundle" >&2; exit 1; }
@@ -31,18 +33,21 @@ fi
 rm -rf "$out" "dist/$name.zip"
 mkdir -p "$out"
 ditto "$bundle" "$out/Membrane.clap"
+ditto "$component" "$out/Membrane.component"
 
-# Refuse a build that needs a newer macOS, isn't arm64-only, or doesn't say this version.
-binary="$out/Membrane.clap/Contents/MacOS/Membrane"
-minos=$(vtool -show-build "$binary" | awk '/minos/ {print $2}')
-[ "$minos" = "$minimum" ] || { echo "error: the plugin needs macOS $minos, expected $minimum" >&2; exit 1; }
-[ "$(lipo -archs "$binary")" = "arm64" ] || { echo "error: the plugin isn't arm64-only" >&2; exit 1; }
-plist=$(plutil -extract CFBundleShortVersionString raw "$out/Membrane.clap/Contents/Info.plist")
-[ "$plist" = "$version" ] || { echo "error: the bundle says version $plist, expected $version" >&2; exit 1; }
-# Seal the whole bundle afresh, without this Mac's extended attributes.
-xattr -cr "$out/Membrane.clap"
-codesign --force --deep --sign - --timestamp=none "$out/Membrane.clap"
-codesign --verify --deep --strict "$out/Membrane.clap"
+for b in "$out/Membrane.clap" "$out/Membrane.component"; do
+    # Refuse a build that needs a newer macOS, isn't arm64-only, or doesn't say this version.
+    binary="$b/Contents/MacOS/Membrane"
+    minos=$(vtool -show-build "$binary" | awk '/minos/ {print $2}')
+    [ "$minos" = "$minimum" ] || { echo "error: $b needs macOS $minos, expected $minimum" >&2; exit 1; }
+    [ "$(lipo -archs "$binary")" = "arm64" ] || { echo "error: $b isn't arm64-only" >&2; exit 1; }
+    plist=$(plutil -extract CFBundleShortVersionString raw "$b/Contents/Info.plist")
+    [ "$plist" = "$version" ] || { echo "error: $b says version $plist, expected $version" >&2; exit 1; }
+    # Seal the whole bundle afresh, without this Mac's extended attributes.
+    xattr -cr "$b"
+    codesign --force --deep --sign - --timestamp=none "$b"
+    codesign --verify --deep --strict "$b"
+done
 
 python3 scripts/md2html.py --version "$version" "Membrane manual" "$out/Manual.html" docs/manual/manual.md \
     docs/manual/appendix-stretch.md docs/manual/appendix-pitch.md docs/manual/appendix-body.md \

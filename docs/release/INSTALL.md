@@ -9,46 +9,57 @@ about anything that sounds wrong, crashes, or is confusing.
 
 - A Mac with Apple Silicon (M1 or later). Intel Macs are not supported.
 - macOS 13 Ventura or later.
-- A host that loads CLAP plugins. Membrane is developed in Bitwig Studio;
-  other CLAP hosts (such as REAPER) should work but have not been tried.
+- Logic Pro, which uses the Audio Unit version (`Membrane.component`), or a
+  host that loads CLAP plugins (`Membrane.clap`). Membrane is developed in
+  Bitwig Studio. The Audio Unit passes Apple's validation but hasn't been
+  played in Logic yet, so your reports from Logic are especially welcome.
 
 ## Installing
 
-1. Unzip the download. You get a folder with `Membrane.clap`, this guide and
-   the manual.
+1. Unzip the download. You get a folder with `Membrane.component` (the Audio
+   Unit, for Logic), `Membrane.clap` (for CLAP hosts such as Bitwig), this
+   guide and the manual. Install the one your host uses, or both.
 2. In Finder, choose **Go > Go to Folder…** (Shift-Command-G) and enter:
 
    ```
    ~/Library/Audio/Plug-Ins/
    ```
 
-   If there is no folder called `CLAP` in it, create one.
-3. Drag `Membrane.clap` into that `CLAP` folder.
+3. Drag each file into its folder there:
+   - `Membrane.component` into `Components`;
+   - `Membrane.clap` into `CLAP`. If there is no `CLAP` folder, create one.
 4. **Let macOS load it.** This test build isn't notarised by Apple, so macOS
    would refuse to load it. To allow it, open **Terminal** (in
    Applications > Utilities) and paste this line, then press Return:
 
    ```
-   xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/CLAP/Membrane.clap
+   xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/Membrane.component ~/Library/Audio/Plug-Ins/CLAP/Membrane.clap
    ```
 
-   It prints nothing when it works. This removes the "downloaded from the
+   It prints nothing when it works (or a "No such file" line for a version
+   you didn't install, which is fine). This removes the "downloaded from the
    internet" mark from Membrane only.
-5. Start your host, or rescan plugins if it is already running. In Bitwig,
-   Membrane then appears in the browser as an instrument from
-   "membrane-lab".
+5. Start your host, or rescan plugins if it is already running.
+   - **Logic:** Logic checks new Audio Units when it starts. Membrane then
+     appears in a software instrument track's Instrument slot under
+     **AU Instruments > membrane-lab > Membrane**.
+   - **Bitwig:** Membrane appears in the browser as an instrument from
+     "membrane-lab".
 
 If your host says Membrane failed to load, check step 4 first, then that it
-is in the `CLAP` folder itself, not in a subfolder.
+is directly in the right folder, not in a subfolder. In Logic, open
+**Logic Pro > Settings > Plug-in Manager**, find Membrane, and click
+**Reset & Rescan Selection**.
 
 ## Updating
 
-To install a newer build, quit your host, replace `Membrane.clap` in the
-`CLAP` folder, and repeat step 4.
+To install a newer build, quit your host, replace the files, and repeat
+step 4. Logic checks the new version when it next starts.
 
 ## Uninstalling
 
-Delete `Membrane.clap` from `~/Library/Audio/Plug-Ins/CLAP/`.
+Delete `Membrane.component` from `~/Library/Audio/Plug-Ins/Components/` and
+`Membrane.clap` from `~/Library/Audio/Plug-Ins/CLAP/`.
 
 ## Getting started
 
@@ -57,8 +68,9 @@ minute, and "Things to try" has some starting points. There is no editor
 window yet: your host shows Membrane's controls as a list of parameters.
 
 To try the actuator, set **Actuator Drive** above "none", then send audio to
-Membrane's sidechain input. In Bitwig, that's the sidechain selector in the
-device's header.
+Membrane's sidechain input. In Logic, choose the source in the **Side Chain**
+menu at the top of Membrane's plug-in window. In Bitwig, it's the sidechain
+selector in the device's header.
 
 ## What would help most
 

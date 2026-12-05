@@ -9,9 +9,11 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-# Apple Silicon only: build arm64 on macOS.
+# Apple Silicon only: build arm64 on macOS. The Audio Unit's wrapper is
+# partly Objective-C++.
 if(APPLE)
   set(CMAKE_OSX_ARCHITECTURES arm64 CACHE STRING "" FORCE)
+  enable_language(OBJC OBJCXX)
 endif()
 
 option(MEMBRANE_FAST_MATH "Build the renderer with -ffast-math" OFF)

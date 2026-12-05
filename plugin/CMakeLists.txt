@@ -16,11 +16,20 @@ foreach(dep clap clap-helpers)
   set_target_properties(${dep} PROPERTIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${dep_includes}")
 endforeach()
 
-add_library(membrane-clap MODULE src/entry.cpp src/MembranePlugin.cpp)
-target_link_libraries(membrane-clap PRIVATE membrane_dsp clap clap-helpers)
-target_include_directories(membrane-clap PRIVATE src)
-# One version, from project(): the bundle, the plugin descriptor and the release package agree.
-target_compile_definitions(membrane-clap PRIVATE MEMBRANE_VERSION="${PROJECT_VERSION}")
+# The plugin, compiled once: the CLAP and the Audio Unit link the same objects,
+# so they are always the same plugin.
+add_library(membrane-plugin OBJECT src/entry.cpp src/MembranePlugin.cpp)
+target_link_libraries(membrane-plugin PUBLIC membrane_dsp clap clap-helpers)
+target_include_directories(membrane-plugin PUBLIC src)
+# One version, from project(): the bundles, the plugin descriptor and the release package agree.
+target_compile_definitions(membrane-plugin PRIVATE MEMBRANE_VERSION="${PROJECT_VERSION}")
+set_target_properties(membrane-plugin PROPERTIES
+  CXX_VISIBILITY_PRESET hidden
+  VISIBILITY_INLINES_HIDDEN ON
+  POSITION_INDEPENDENT_CODE ON)
+
+add_library(membrane-clap MODULE)
+target_link_libraries(membrane-clap PRIVATE membrane-plugin)
 set_target_properties(membrane-clap PROPERTIES
   OUTPUT_NAME Membrane
   CXX_VISIBILITY_PRESET hidden
@@ -49,6 +58,44 @@ if(APPLE)
     DEPENDS membrane-clap
     COMMENT "Installing Membrane.clap to ${MEMBRANE_CLAP_DIR}"
     VERBATIM)
+
+  # The Audio Unit (AUv2, for Logic), from the same plugin through clap-wrapper,
+  # which also fetches Apple's AudioUnitSDK.
+  option(MEMBRANE_BUILD_AU "Build the Membrane Audio Unit" ON)
+  if(MEMBRANE_BUILD_AU)
+    set(CLAP_WRAPPER_DOWNLOAD_DEPENDENCIES ON CACHE BOOL "" FORCE)
+    set(CLAP_WRAPPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(clap-wrapper
+      GIT_REPOSITORY https://github.com/free-audio/clap-wrapper.git
+      GIT_TAG v0.18.0
+      GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(clap-wrapper)
+
+    add_library(membrane-auv2 MODULE)
+    target_link_libraries(membrane-auv2 PRIVATE membrane-plugin)
+    target_add_auv2_wrapper(
+      TARGET membrane-auv2
+      OUTPUT_NAME Membrane
+      BUNDLE_IDENTIFIER dev.membrane-lab.membrane.auv2
+      BUNDLE_VERSION ${PROJECT_VERSION}
+      MANUFACTURER_NAME "membrane-lab"
+      MANUFACTURER_CODE "Mlab" # at least one capital: all-lowercase codes are Apple's
+      SUBTYPE_CODE "Mbrn"
+      INSTRUMENT_TYPE "aumu")  # a music device: notes in, audio out
+    add_custom_command(TARGET membrane-auv2 POST_BUILD
+      COMMAND codesign --force --sign - --timestamp=none $<TARGET_BUNDLE_DIR:membrane-auv2>
+      VERBATIM)
+    # cmake --build build --target install-au  ->  ~/Library/Audio/Plug-Ins/Components/Membrane.component
+    set(MEMBRANE_AU_DIR "$ENV{HOME}/Library/Audio/Plug-Ins/Components")
+    add_custom_target(install-au
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${MEMBRANE_AU_DIR}
+      COMMAND ${CMAKE_COMMAND} -E rm -rf ${MEMBRANE_AU_DIR}/Membrane.component
+      COMMAND ${CMAKE_COMMAND} -E copy_directory $<TARGET_BUNDLE_DIR:membrane-auv2> ${MEMBRANE_AU_DIR}/Membrane.component
+      COMMAND killall -9 AudioComponentRegistrar || true # so hosts see the new build
+      DEPENDS membrane-auv2
+      COMMENT "Installing Membrane.component to ${MEMBRANE_AU_DIR}"
+      VERBATIM)
+  endif()
 else()
   set_target_properties(membrane-clap PROPERTIES PREFIX "" SUFFIX ".clap")
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

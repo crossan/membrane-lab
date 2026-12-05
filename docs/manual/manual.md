@@ -10,10 +10,12 @@ something hits it, and you hear that motion. Nothing is recorded: change the
 size, the tension or where it is hit, and the sound follows as a real drum's
 would, including while it is still ringing.
 
-Membrane is a CLAP instrument for Apple Silicon Macs. It has no editor
-window yet: your host shows its controls as a list of parameters, grouped by
-module, each in its physical units (centimetres, metres per second, grams,
-milliseconds).
+Membrane is an instrument for Apple Silicon Macs, as an Audio Unit (for
+Logic) and as a CLAP plugin (for Bitwig and other CLAP hosts). The two are
+the same instrument. It has no editor window yet: your host shows its
+controls as a list of parameters, grouped by module, each in its physical
+units (centimetres, metres per second, grams, milliseconds). In Logic,
+choose **Controls** in the plug-in window's View menu if it doesn't show them.
 
 ## One drum per instance
 
@@ -21,8 +23,8 @@ Each instance of Membrane is **one drum with one head**. Every note hits that
 same head, and a note while it is still ringing adds to the ringing rather
 than starting a separate voice, as on a real drum.
 
-For a kit, put several instances in a drum rack, for example one per pad in
-Bitwig's Drum Machine.
+For a kit, put several instances in a drum rack: one per pad in Bitwig's
+Drum Machine, or several tracks in a Logic track stack.
 
 ## Quick start
 
@@ -133,7 +135,8 @@ See the Marble appendix.
 | Actuator Resonance | 20–1000 Hz | 100 Hz | The coil's own resonance on its spring. |
 
 The actuator plays whatever arrives at Membrane's **sidechain input**: no
-note needed. In Bitwig, choose the source with the sidechain selector in the
+note needed. In Logic, choose the source in the **Side Chain** menu at the
+top of the plug-in window. In Bitwig, use the sidechain selector in the
 device's header. See the Actuator appendix.
 
 ### Output and Quality

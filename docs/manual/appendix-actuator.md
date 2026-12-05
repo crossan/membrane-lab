@@ -24,7 +24,8 @@ gets one signal.
 No note is needed. Sound on the sidechain wakes the drum on its own. You can
 still play notes as well, and the mallet and the actuator then share the head.
 
-In Bitwig, choose the sidechain source in the device's sidechain selector.
+In Logic, choose the source in the **Side Chain** menu at the top of the
+plug-in window. In Bitwig, use the sidechain selector in the device's header.
 
 ## Three ways to play it
 
