@@ -19,6 +19,8 @@ endforeach()
 add_library(membrane-clap MODULE src/entry.cpp src/MembranePlugin.cpp)
 target_link_libraries(membrane-clap PRIVATE membrane_dsp clap clap-helpers)
 target_include_directories(membrane-clap PRIVATE src)
+# One version, from project(): the bundle, the plugin descriptor and the release package agree.
+target_compile_definitions(membrane-clap PRIVATE MEMBRANE_VERSION="${PROJECT_VERSION}")
 set_target_properties(membrane-clap PROPERTIES
   OUTPUT_NAME Membrane
   CXX_VISIBILITY_PRESET hidden

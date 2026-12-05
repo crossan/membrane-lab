@@ -1,5 +1,7 @@
 # Membrane: user manual
 
+Version {{VERSION}}
+
 ## What Membrane is
 
 Membrane is a drum that is simulated rather than sampled. It works out,

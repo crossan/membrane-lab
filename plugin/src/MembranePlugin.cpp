@@ -108,7 +108,7 @@ const clap_plugin_descriptor* MembranePlugin::descriptor() {
         "",
         "",
         "",
-        "0.1.0",
+        MEMBRANE_VERSION,
         "A physically modelled drum: a finite-difference membrane struck by a felt mallet",
         features,
     };

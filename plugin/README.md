@@ -18,6 +18,23 @@ Then rescan plugins in Bitwig. The bundle is ad-hoc signed, which is enough
 on your own Mac. `-DMEMBRANE_BUILD_PLUGIN=OFF` skips the plugin and its
 downloads.
 
+### Packaging for a tester
+
+```sh
+scripts/make-release.sh
+```
+
+builds in `build-release/` for macOS 13 or later (the everyday build runs only
+on the macOS it was built on), runs the tests and clap-validator, and writes
+`dist/Membrane-<version>-macOS13-arm64.zip` and nothing else. The zip holds the
+plugin, `Manual.html` (`docs/manual/`) and `Install and testing.html`
+(`docs/release/INSTALL.md`), turned into HTML by `scripts/md2html.py` with the
+version filled in. It refuses a bundle that needs a newer macOS, isn't
+arm64-only or carries another version, then signs it ad hoc afresh. Without a
+Developer ID, the tester removes the quarantine flag once, as the install
+guide explains. The version comes from `project()` in `CMakeLists.txt`: raise
+it for each package, so reports name the build.
+
 ## Parameters
 
 | Parameter | Range | Default | Applies |

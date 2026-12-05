@@ -1,5 +1,7 @@
 # Membrane: installing and testing
 
+Version {{VERSION}}
+
 Thanks for testing Membrane! This is an early test build. Please tell me
 about anything that sounds wrong, crashes, or is confusing.
 

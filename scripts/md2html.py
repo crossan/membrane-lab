@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Turn the manual's Markdown into one standalone HTML page, with no dependencies.
 
-    md2html.py TITLE OUT.html FILE.md [FILE.md ...]
+    md2html.py [--version V] TITLE OUT.html FILE.md [FILE.md ...]
 
 Covers the Markdown the manual uses: headings, paragraphs, lists (with
 indented continuation, including code blocks), tables, fenced code, **bold**,
 `code` and [links]. A link to another file given here, such as
-appendix-stretch.md, becomes a link to that part of the page.
+appendix-stretch.md, becomes a link to that part of the page. {{VERSION}}
+becomes V.
 """
 import html
 import re
@@ -118,9 +119,14 @@ a { color: #0a58ca; }
 
 
 def main():
-    title, out, paths = sys.argv[1], sys.argv[2], sys.argv[3:]
+    args = sys.argv[1:]
+    version = "unreleased"
+    if args[:1] == ["--version"]:
+        version, args = args[1], args[2:]
+    title, out, paths = args[0], args[1], args[2:]
     files = {Path(p).name for p in paths}
-    parts = [blocks(Path(p).read_text().splitlines(), files, h1_id=Path(p).stem) for p in paths]
+    texts = [Path(p).read_text().replace("{{VERSION}}", version) for p in paths]
+    parts = [blocks(t.splitlines(), files, h1_id=Path(p).stem) for p, t in zip(paths, texts)]
     page = (
         f'<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
         f'<meta name="viewport" content="width=device-width, initial-scale=1">'
