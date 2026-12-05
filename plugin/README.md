@@ -37,6 +37,10 @@ downloads.
 | Hit Speed | 0.5–10 m/s at full velocity | 4 m/s | next hit |
 | Output Gain | −36 to +24 dB | 0 dB | at once |
 | Grid Budget | 2k–60k points | 20k | at once |
+| Key Tracking | 0–100% of a semitone per key | 0% | at once |
+| Root Key | MIDI note 0–127 | 60 (C3) | at once |
+| Glide | 0–2000 ms | 0 | next note |
+| Bend Range | 0–24 semitones | 2 | at once |
 
 "At once" applies even while the head rings, so Size and Tension bend the
 pitch of a ringing drum, as pressing on a real head does. When the grid can
@@ -64,6 +68,24 @@ mirrored about that line hear the same thing: centring the pair on it (angle
 0° or 180°) gives mono at any spread. The default, 90° with a 60° spread, puts
 the pair across the drum from the strike line: left and right within 1 dB,
 correlation about 0.4.
+
+**Pitch** comes from the tension, as when tuning a real drum. A note sets the
+wave speed to Tension × 2^(Key Tracking × (key − Root Key) / 12), so Root
+Key sounds at Tension and, at 100%, each key is a semitone. Key Tracking
+defaults to 0, so pads in a Drum Machine all play the same drum, as before.
+There is one head, so a note while it rings retunes the ringing too: with
+Glide 0 the ring jumps to the new pitch as the mallet lands; with Glide, it
+slides there (linearly in semitones). A note on a silent head never glides.
+MIDI pitch bend (± Bend Range) and CLAP note tuning (MPE pitch) add to the
+note, and apply to the ringing head at once; a new note's tuning starts at
+zero. The wave speed is kept within two octaves of the Tension range (12.5 to
+1200 m/s); beyond that the grid could not follow. During a glide the grid
+is built for the highest pitch on the way and the head is retuned every 32
+samples; at the end it settles on the usual grid for that note.
+
+A setting that changes the grid at the same sample as a note, before the
+hit has sounded, is applied first and the hit made on the new grid (this is
+how MPE tuning arrives). Later in the hit it waits for the mallet to leave.
 
 **Stretch** makes the tension rise as the head bulges, so a hard hit starts
 sharp and glides down as it decays, and a soft hit hardly bends. The knob is
@@ -97,7 +119,7 @@ one performance core:
 - `src/DrumEngine.h`: the drum, with no CLAP in it: parameter table, mapping to
   membrane and mallet, grid budget, sleep. Tested by `tests/test_engine.cpp`.
 - `src/MembranePlugin.*`: the CLAP layer, built on clap-helpers. It has one
-  note input (CLAP and MIDI notes), one stereo output from two pickups on the head,
+  note input (CLAP and MIDI notes, MIDI pitch bend, CLAP tuning expressions), one stereo output from two pickups on the head,
   zero latency, and saved state as (id, value) pairs so parameters can be
   added later. Events are applied at their exact sample. Note choke silences
   the head.
@@ -128,5 +150,5 @@ clap-validator validate ~/Library/Audio/Plug-Ins/CLAP/Membrane.clap
 
 ## Not yet
 
-- Note-pitch tracking, and the rest of the Phase 3 plan in the top-level README.
+- The rest of the Phase 3 plan in the top-level README.
 - A GUI.

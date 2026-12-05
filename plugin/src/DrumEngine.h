@@ -11,6 +11,11 @@
 // and allocates nothing, so it happens right on the audio thread, at the
 // sample the parameter changes: the same settings always give the same grid.
 //
+// Pitch: a note sets the head's tension (wave speed), as tuning a real drum
+// does, scaled by Key Tracking about Root Key. One head, so a note while it
+// rings retunes the ringing too: with Glide, the ring slides to the new pitch
+// as the mallet lands. Pitch bend and per-note tuning (MPE) add to the note.
+//
 // Threads: activate() allocates and belongs on the main thread. Everything
 // else is for the audio thread and never allocates.
 
@@ -40,6 +45,10 @@ enum ParamId : uint32_t {
     kGridBudget = 12,
     kPickupSpread = 13,
     kStretch = 14,
+    kKeyTrack = 15,
+    kRootKey = 16,
+    kGlide = 17,
+    kBendRange = 18,
     kParamCount
 };
 
@@ -77,6 +86,11 @@ inline constexpr ParamSpec kParams[kParamCount] = {
     // Tension rises as the head bulges, so hard hits start sharp and glide down. 0 = none,
     // about 22% = a real Mylar head, 100% = 100 times that; see stretchModulusFor().
     {kStretch, "Stretch", "Head", 0.0, 100.0, 0.0, Applies::Live},
+    // Semitones per key, in %: 0 = every note the same pitch (a drum machine pad), 100 = chromatic.
+    {kKeyTrack, "Key Tracking", "Pitch", 0.0, 100.0, 0.0, Applies::Live},
+    {kRootKey, "Root Key", "Pitch", 0.0, 127.0, 60.0, Applies::Live},     // the note that sounds at Tension
+    {kGlide, "Glide", "Pitch", 0.0, 2000.0, 0.0, Applies::NextHit},        // ms for a ringing head to reach a new note
+    {kBendRange, "Bend Range", "Pitch", 0.0, 24.0, 2.0, Applies::Live},   // semitones at full MIDI pitch bend
 };
 
 class DrumEngine {
@@ -89,6 +103,7 @@ public:
     // Grid Budget range allows, so the audio thread never allocates.
     void activate(double sampleRate) {
         sampleRate_ = sampleRate;
+        stopGlide(keyPitch());
         const MembraneParams p = headParams();
         const std::size_t maxSide = cellsCap(effectivePointCap(kParams[kGridBudget].max, 1.0)) + 3;
         for (auto& head : heads_) {
@@ -117,6 +132,7 @@ public:
     void setParam(uint32_t id, double value) {
         if (id >= kParamCount) return;
         value = std::clamp(value, kParams[id].min, kParams[id].max);
+        if (id == kRootKey || id == kBendRange) value = std::round(value); // whole semitones
         if (values_[id] == value) return;
         values_[id] = value;
         if (kParams[id].applies == Applies::NextHit || !active()) return;
@@ -130,29 +146,83 @@ public:
         case kHfDamping:
         case kStiffness:
         case kStretch:
+        case kBendRange:
         case kGridBudget: updateGrid(false); break;
+        case kKeyTrack:
+        case kRootKey: // retune at once, no glide: a setting, not a note
+            if (key_ >= 0) stopGlide(keyPitch());
+            updateGrid(false);
+            break;
         default: break; // Output Gain is read as each block renders
         }
     }
 
-    // Audio thread. velocity in 0..1.
-    void noteOn(double velocity) {
+    static constexpr int kNoKey = -1;
+
+    // Audio thread. velocity in 0..1. key is a MIDI note number; kNoKey
+    // leaves the pitch as it is.
+    void noteOn(double velocity, int key = kNoKey) {
         if (!active()) return;
-        if (gridPending_) updateGrid(true); // the new hit replaces the old mallet anyway
-        MalletParams m;
-        m.stiffness = std::pow(10.0, values_[kHardness]);
-        m.mass = values_[kMalletMass] * 1e-3;
-        const double speed = values_[kHitSpeed] * std::max(velocity, 0.02);
-        scene_->hitMallet(values_[kStrike], 0.0, speed, m);
+        if (key >= 0) {
+            key_ = key;
+            tuning_ = 0.0; // a new note's own tuning starts from zero
+            const double target = keyPitch();
+            const double glideSamples = values_[kGlide] * 1e-3 * sampleRate_;
+            if (asleep_ || glideSamples < 1.0 || target == notePitch_) {
+                stopGlide(target);
+            } else { // the ring slides to the new note; the grid holds the highest pitch on the way
+                glideTarget_ = target;
+                glideTop_ = std::max(notePitch_, target);
+                glideStep_ = (target - notePitch_) / glideSamples;
+                gliding_ = true;
+            }
+            updateGrid(true); // the new hit replaces the old mallet anyway
+        } else if (gridPending_) {
+            updateGrid(true);
+        }
+        hit_.mallet.stiffness = std::pow(10.0, values_[kHardness]);
+        hit_.mallet.mass = values_[kMalletMass] * 1e-3;
+        hit_.speed = values_[kHitSpeed] * std::max(velocity, 0.02);
+        hit_.strike = values_[kStrike];
+        hit_.fresh = true;
+        scene_->hitMallet(hit_.strike, 0.0, hit_.speed, hit_.mallet);
         quietSamples_ = 0;
         asleep_ = false;
     }
 
+    // Audio thread. MIDI pitch bend, -1..1 (Bend Range semitones at the ends).
+    void setPitchBend(double amount) {
+        amount = std::clamp(amount, -1.0, 1.0);
+        if (amount == bend_) return;
+        bend_ = amount;
+        if (active()) updateGrid(false);
+    }
+
+    // Audio thread. Per-note tuning (CLAP note expression, MPE), semitones.
+    // One head, so it applies to whatever is ringing.
+    void setTuning(double semitones) {
+        semitones = std::clamp(semitones, -120.0, 120.0);
+        if (semitones == tuning_) return;
+        tuning_ = semitones;
+        if (active()) updateGrid(false);
+    }
+
     // Audio thread. Silence the head at once (a choke group, or a stop).
     void choke() {
-        if (active()) scene_->reset();
+        if (active()) {
+            scene_->reset();
+            if (gliding_) {
+                stopGlide(glideTarget_);
+                updateGrid(true);
+            }
+        }
         asleep_ = true;
     }
+
+    // Semitones from Tension the head is tuned to now: note (gliding or
+    // not), bend and tuning.
+    double pitch() const { return notePitch_ + bend_ * values_[kBendRange] + tuning_; }
+    bool gliding() const { return gliding_; }
 
     // Audio thread. Left and right from two pickups on the head.
     void render(float* left, float* right, uint32_t frames) {
@@ -162,15 +232,22 @@ public:
             std::fill(right, right + frames, 0.0f);
             return;
         }
-        CircularMembrane<float>& drum = live();
         const float gain = static_cast<float>(kOutputScale * std::pow(10.0, values_[kGain] / 20.0));
         float peak = 0.0f;
-        for (uint32_t n = 0; n < frames; ++n) {
-            const float l = scene_->step() * gain;
-            const float r = drum.velocityAt(right_) * gain;
-            left[n] = l;
-            right[n] = r;
-            peak = std::max(peak, std::max(std::fabs(l), std::fabs(r)));
+        hit_.fresh = false;
+        for (uint32_t done = 0; done < frames;) {
+            // While gliding, retune every kGlideChunk samples.
+            const uint32_t end = gliding_ ? std::min(frames, done + kGlideChunk) : frames;
+            CircularMembrane<float>& drum = live();
+            for (uint32_t n = done; n < end; ++n) {
+                const float l = scene_->step() * gain;
+                const float r = drum.velocityAt(right_) * gain;
+                left[n] = l;
+                right[n] = r;
+                peak = std::max(peak, std::max(std::fabs(l), std::fabs(r)));
+            }
+            if (gliding_) advanceGlide(end - done);
+            done = end;
         }
         // Once the mallet has gone and the head is below -120 dBFS for a
         // quarter of a second, stop computing until the next hit.
@@ -179,6 +256,10 @@ public:
             if (quietSamples_ > 0.25 * sampleRate_) {
                 scene_->reset();
                 asleep_ = true;
+                if (gliding_) { // nothing left to hear: be at the note
+                    stopGlide(glideTarget_);
+                    updateGrid(true);
+                }
             }
         } else {
             quietSamples_ = 0;
@@ -192,13 +273,21 @@ public:
     MembraneParams headParams() const {
         MembraneParams p;
         p.radius = values_[kSize] * 1e-2;
-        p.waveSpeed = values_[kTension];
+        p.waveSpeed = waveSpeedAt(pitch());
         p.t60 = values_[kDecay];
         p.hfDamping = values_[kHfDamping] * 1e-3;
         p.bendingStiffness = values_[kStiffness];
         p.stretchModulus = stretchModulusFor(values_[kStretch]);
         p.stretchLimit = 1.0; // pitch can rise up to sqrt(2) times, a tritone
         p.sampleRate = sampleRate_;
+        return p;
+    }
+
+    // The head the grid is built for: during a glide, the highest pitch it
+    // will reach, so the glide itself only retunes. Otherwise headParams().
+    MembraneParams gridParams() const {
+        MembraneParams p = headParams();
+        if (gliding_) p.waveSpeed = waveSpeedAt(std::max(pitch(), pitch() - notePitch_ + glideTop_));
         return p;
     }
 
@@ -213,6 +302,7 @@ public:
     const CircularMembrane<float>* membrane() const { return heads_[live_].get(); }
     // A grid change waits for the mallet to leave the head; true until then.
     bool gridPending() const { return gridPending_; }
+    bool malletActive() const { return scene_ && scene_->malletActive(); }
 
     // Membrane velocity in m/s to output. A default hit at full velocity
     // peaks near -7 dBFS with Output Gain at 0 dB.
@@ -256,13 +346,16 @@ private:
     // first, unless `force` (a new hit is about to replace it).
     void updateGrid(bool force) {
         const MembraneParams p = headParams();
-        const int cells = wantedCells(p);
+        const int cells = wantedCells(gridParams());
         CircularMembrane<float>& old = live();
         if (cells == old.cells() && old.retune(p)) {
             gridPending_ = false;
             return;
         }
-        if (!force && scene_->malletActive()) {
+        // A hit that has not sounded yet is simply made again on the new grid,
+        // as if the change came first (MPE tuning arrives just after its note).
+        const bool rehit = scene_->malletActive() && hit_.fresh;
+        if (!force && !rehit && scene_->malletActive()) {
             gridPending_ = true;
             return;
         }
@@ -271,6 +364,7 @@ private:
         if (!asleep_) next.resampleFrom(old);
         live_ = 1 - live_;
         scene_->setHead(live()); // the mallet, if any, was on the old grid
+        if (rehit) scene_->hitMallet(hit_.strike, 0.0, hit_.speed, hit_.mallet);
         applyPickup();
         gridPending_ = false;
     }
@@ -287,12 +381,50 @@ private:
         right_ = live().pickupAt(r * std::cos(aR), r * std::sin(aR));
     }
 
+    static constexpr uint32_t kGlideChunk = 32;
+
+    // Tension's wave speed moved by `semitones`, kept within reach of the grid:
+    // two octaves past either end of the Tension range.
+    double waveSpeedAt(double semitones) const {
+        const double c = values_[kTension] * std::pow(2.0, semitones / 12.0);
+        return std::clamp(c, kParams[kTension].min / 4.0, kParams[kTension].max * 4.0);
+    }
+
+    // Semitones from Tension for the last note.
+    double keyPitch() const {
+        return key_ < 0 ? 0.0 : values_[kKeyTrack] * 1e-2 * (key_ - values_[kRootKey]);
+    }
+
+    void stopGlide(double at) {
+        notePitch_ = at;
+        gliding_ = false;
+    }
+
+    // `samples` further along the glide; retune, and once there, settle on
+    // the grid the settings always get.
+    void advanceGlide(uint32_t samples) {
+        notePitch_ += glideStep_ * samples;
+        if ((glideStep_ > 0) == (notePitch_ >= glideTarget_)) stopGlide(glideTarget_);
+        updateGrid(false);
+    }
+
     double values_[kParamCount] = {};
+    int key_ = kNoKey;                 // the last note, if any
+    double notePitch_ = 0;             // semitones from Tension, from the notes (gliding)
+    double glideTarget_ = 0, glideTop_ = 0, glideStep_ = 0; // semitones, semitones per sample
+    bool gliding_ = false;
+    double bend_ = 0;                  // MIDI pitch bend, -1..1
+    double tuning_ = 0;                // per-note tuning, semitones
     double sampleRate_ = 48000.0;
     std::unique_ptr<CircularMembrane<float>> heads_[2]; // the live one and a spare for grid changes
     std::unique_ptr<Drum<float>> scene_;                 // the live head and the mallet
     int live_ = 0;
     CircularMembrane<float>::Pickup right_; // on the live head; the left one is the head's own
+    struct Hit { // the last hit, to make it again if the grid changes before it sounds
+        MalletParams mallet;
+        double speed = 0, strike = 0;
+        bool fresh = false; // no samples rendered since
+    } hit_;
     bool gridPending_ = false;
     bool asleep_ = true;
     double quietSamples_ = 0;

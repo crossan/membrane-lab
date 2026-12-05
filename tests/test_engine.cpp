@@ -69,6 +69,17 @@ void audioThreadDoesNotAllocate() {
         e.noteOn(0.3);
         e.choke();
         e.render(l.data(), r.data(), 256);
+        // Notes with pitch: a glide (Glide is at an end: 0 or 2 s), bends, tuning.
+        e.setParam(membrane::kKeyTrack, 100.0);
+        e.noteOn(0.9, 40);
+        for (int b = 0; b < 10; ++b) e.render(l.data(), r.data(), 256);
+        e.noteOn(0.9, 80);
+        for (int b = 0; b < 10; ++b) {
+            e.setPitchBend(b % 2 ? 1.0 : -0.5);
+            e.setTuning(b - 5.0);
+            e.render(l.data(), r.data(), 256);
+        }
+        e.choke();
     }
     const long made = g_allocations.load() - before;
     check(made == 0, "audio thread allocates nothing after activate() (count)", double(made));
@@ -216,22 +227,36 @@ void malletSettingsLeaveTheRingAlone() {
 void gridChangeAndTheMallet() {
     DrumEngine e;
     e.activate(48000.0);
+    std::vector<float> l(64), r(64);
     e.noteOn(1.0);
+    e.render(l.data(), r.data(), 64); // the mallet is on the head
     e.setParam(membrane::kSize, 25.0);
     check(e.gridPending(), "grid change waits while the mallet is on the head", e.gridPending() ? 1.0 : 0.0);
     int blocks = 0;
-    std::vector<float> l(64), r(64);
     while (e.gridPending() && blocks < 100) { e.render(l.data(), r.data(), 64); ++blocks; }
     const double ms = blocks * 64 / 48.0;
     check(!e.gridPending() && ms < 20.0, "and applies once the mallet leaves (ms)", ms);
 
     e.setParam(membrane::kSize, 10.0);
     e.noteOn(1.0);
+    e.render(l.data(), r.data(), 64);
     e.setParam(membrane::kSize, 20.0); // mallet on: pending
     e.noteOn(1.0);                     // same sample: the new hit gets the new grid
     const int want = e.wantedCells(e.headParams());
     check(!e.gridPending() && e.membrane()->cells() == want, "a hit applies a pending grid change (cells)",
           double(e.membrane()->cells()));
+
+    // A change at the same sample as a hit, before it sounds: the hit is made
+    // again on the new grid, exactly as if the change came first.
+    DrumEngine a, b;
+    a.activate(48000.0);
+    b.activate(48000.0);
+    a.noteOn(1.0);
+    a.setParam(membrane::kSize, 25.0);
+    b.setParam(membrane::kSize, 25.0);
+    b.noteOn(1.0);
+    const bool same = !a.gridPending() && a.malletActive() && renderSeconds(a, 0.2) == renderSeconds(b, 0.2);
+    check(same, "a change at the hit's own sample: the hit is made on the new grid", same ? 1 : 0);
 }
 
 // Sweep Size and Tension across their whole range every 32 samples while the
@@ -405,6 +430,100 @@ void stretchGlides() {
     check(std::fabs(none - 1.0) < 0.005, "Stretch 0: a hard hit holds its pitch", none);
 }
 
+// Ring pitch in a window of `seconds` starting at `from`, around `around` Hz.
+double ringPitch(const std::vector<float>& y, double from, double seconds, double around) {
+    const auto a = static_cast<std::size_t>(from * 48000.0), n = static_cast<std::size_t>(seconds * 48000.0);
+    const std::vector<float> w(y.begin() + a, y.begin() + a + n);
+    return peakFrequency(w, 0.75 * around, 1.3 * around);
+}
+
+// A drum set up to read pitch easily: centre strike (only (0, n) modes),
+// long decay.
+void pitchRig(DrumEngine& e, double keyTrack) {
+    e.activate(48000.0);
+    e.setParam(membrane::kStrike, 0.0);
+    e.setParam(membrane::kDecay, 6.0);
+    e.setParam(membrane::kKeyTrack, keyTrack);
+}
+
+// A note sets the tension: an octave up doubles the pitch, at 100% Key
+// Tracking. 50% is half a semitone per key; 0 ignores the key.
+void keyTrackingFollowsNotes() {
+    const double f0 = 255.0; // 15 cm, 100 m/s
+    auto ratio = [&](double track, int key) {
+        DrumEngine a, b;
+        pitchRig(a, track);
+        pitchRig(b, track);
+        a.noteOn(1.0, 60);
+        b.noteOn(1.0, key);
+        const double pa = ringPitch(renderSeconds(a, 0.4), 0.1, 0.3, f0);
+        const double pb = ringPitch(renderSeconds(b, 0.4), 0.1, 0.3, f0 * std::pow(2.0, track * 1e-2 * (key - 60) / 12.0));
+        return pb / pa;
+    };
+    const double octave = ratio(100.0, 72), fifthDown = ratio(100.0, 53), half = ratio(50.0, 72), none = ratio(0.0, 72);
+    std::printf("      +12 keys: %.4f; -7 keys: %.4f; +12 at 50%%: %.4f; at 0%%: %.4f\n", octave, fifthDown, half, none);
+    check(std::fabs(octave / 2.0 - 1.0) < 0.015, "Key Tracking 100%: an octave up doubles the pitch", octave);
+    check(std::fabs(fifthDown / std::pow(2.0, -7.0 / 12.0) - 1.0) < 0.015, "Key Tracking 100%: a fifth down", fifthDown);
+    check(std::fabs(half / std::sqrt(2.0) - 1.0) < 0.015, "Key Tracking 50%: +12 keys is a tritone", half);
+    check(std::fabs(none - 1.0) < 0.002, "Key Tracking 0: the key changes nothing", none);
+}
+
+// A note on a ringing head slides the ring to the new pitch over Glide, and
+// then the grid is the one those settings always get.
+void glideSlidesTheRing() {
+    const double f0 = 255.0, fifth = std::pow(2.0, 7.0 / 12.0);
+    DrumEngine e;
+    pitchRig(e, 100.0);
+    e.setParam(membrane::kGlide, 200.0);
+    e.noteOn(1.0, 60);
+    renderSeconds(e, 0.3);
+    e.noteOn(0.2, 67); // a soft hit: the ring carries the pitch
+    const bool started = e.gliding();
+    const auto y = renderSeconds(e, 0.7);
+    const double mid = ringPitch(y, 0.06, 0.05, f0 * 1.2) / f0, end = ringPitch(y, 0.35, 0.3, f0 * fifth) / f0;
+    std::printf("      85 ms into a 200 ms glide: %.4f (linear in semitones: %.4f); after: %.4f (%.4f)\n", mid,
+                std::pow(2.0, 7.0 * 0.085 / 0.2 / 12.0), end, fifth);
+    check(started && !e.gliding(), "glide starts on a ringing head and ends", started && !e.gliding() ? 1 : 0);
+    check(mid > 1.08 && mid < 1.3, "glide: part way there at 85 ms (ratio)", mid);
+    check(std::fabs(end / fifth - 1.0) < 0.015, "glide: arrives at the new note (ratio)", end);
+    DrumEngine fresh;
+    pitchRig(fresh, 100.0);
+    fresh.noteOn(1.0, 67);
+    check(e.membrane()->cells() == fresh.membrane()->cells(), "after a glide, the grid is the usual one for the note",
+          e.membrane()->cells());
+    DrumEngine asleep; // nothing ringing: no glide, straight to the note
+    pitchRig(asleep, 100.0);
+    asleep.setParam(membrane::kGlide, 200.0);
+    asleep.noteOn(1.0, 67);
+    check(!asleep.gliding(), "a note on a silent head does not glide", asleep.gliding() ? 1 : 0);
+}
+
+// Pitch bend (Bend Range at full bend) and per-note tuning move the ringing
+// head; a new note's tuning starts again from zero.
+void bendAndTuningMoveTheRing() {
+    const double f0 = 255.0;
+    auto measure = [&](DrumEngine& e, double expect) { return ringPitch(renderSeconds(e, 0.3), 0.05, 0.25, f0 * expect) / f0; };
+    DrumEngine e;
+    pitchRig(e, 100.0);
+    e.noteOn(1.0, 60);
+    const double base = measure(e, 1.0);
+    e.setPitchBend(1.0);
+    const double up2 = measure(e, std::pow(2.0, 2.0 / 12.0)) / base;
+    e.setParam(membrane::kBendRange, 12.0);
+    const double up12 = measure(e, 2.0) / base;
+    e.setPitchBend(0.0);
+    e.setTuning(-12.0);
+    const double down12 = measure(e, 0.5) / base;
+    e.noteOn(0.3, 60);
+    const double reset = measure(e, 1.0) / base;
+    std::printf("      bend +1 (2 st): %.4f; bend +1 (12 st): %.4f; tuning -12: %.4f; next note: %.4f\n", up2, up12,
+                down12, reset);
+    check(std::fabs(up2 / std::pow(2.0, 2.0 / 12.0) - 1.0) < 0.01, "full pitch bend, range 2: a whole tone up", up2);
+    check(std::fabs(up12 / 2.0 - 1.0) < 0.015, "full pitch bend, range 12: an octave up", up12);
+    check(std::fabs(down12 / 0.5 - 1.0) < 0.015, "tuning -12 semitones: an octave down", down12);
+    check(std::fabs(reset - 1.0) < 0.01, "a new note starts with no tuning", reset);
+}
+
 int main() {
     defaultHitLevel();
     audioThreadDoesNotAllocate();
@@ -415,6 +534,9 @@ int main() {
     sweepWhileRinging();
     stereoPickups();
     stretchGlides();
+    keyTrackingFollowsNotes();
+    glideSlidesTheRing();
+    bendAndTuningMoveTheRing();
     fallsAsleepAfterDecay();
     anySampleRate();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);

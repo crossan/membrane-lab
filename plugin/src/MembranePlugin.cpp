@@ -76,7 +76,10 @@ const char* unitOf(uint32_t id) {
     case kHitSpeed: return "m/s";
     case kGain: return "dB";
     case kGridBudget: return "k pts";
-    case kStretch: return "%";
+    case kStretch:
+    case kKeyTrack: return "%";
+    case kGlide: return "ms";
+    case kBendRange: return "st";
     default: return "";
     }
 }
@@ -136,16 +139,24 @@ void MembranePlugin::pullParamsFromMainThread() noexcept {
 void MembranePlugin::handleEvent(const clap_event_header* e) noexcept {
     if (e->space_id != CLAP_CORE_EVENT_SPACE_ID) return;
     switch (e->type) {
-    case CLAP_EVENT_NOTE_ON:
-        engine_.noteOn(reinterpret_cast<const clap_event_note*>(e)->velocity);
+    case CLAP_EVENT_NOTE_ON: {
+        const auto* n = reinterpret_cast<const clap_event_note*>(e);
+        engine_.noteOn(n->velocity, n->key); // key -1 (any): the pitch stays
         break;
+    }
+    case CLAP_EVENT_NOTE_EXPRESSION: {
+        const auto* x = reinterpret_cast<const clap_event_note_expression*>(e);
+        if (x->expression_id == CLAP_NOTE_EXPRESSION_TUNING) engine_.setTuning(x->value);
+        break;
+    }
     case CLAP_EVENT_NOTE_CHOKE:
         engine_.choke();
         break;
     case CLAP_EVENT_MIDI: {
         const auto* m = reinterpret_cast<const clap_event_midi*>(e);
         const uint8_t status = m->data[0] & 0xf0;
-        if (status == 0x90 && m->data[2] > 0) engine_.noteOn(m->data[2] / 127.0);
+        if (status == 0x90 && m->data[2] > 0) engine_.noteOn(m->data[2] / 127.0, m->data[1]);
+        if (status == 0xe0) engine_.setPitchBend(((m->data[2] << 7 | m->data[1]) - 8192) / 8192.0);
         break;
     }
     case CLAP_EVENT_PARAM_VALUE: {
@@ -221,6 +232,7 @@ bool MembranePlugin::paramsInfo(uint32_t index, clap_param_info* info) const noe
     std::memset(info, 0, sizeof(*info));
     info->id = s.id;
     info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+    if (index == kRootKey || index == kBendRange) info->flags |= CLAP_PARAM_IS_STEPPED; // whole notes
     info->cookie = nullptr;
     std::snprintf(info->name, sizeof(info->name), "%s", s.name);
     std::snprintf(info->module, sizeof(info->module), "%s", s.module);
@@ -252,8 +264,19 @@ bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, 
         std::snprintf(display, size, "%.0f %s", value, unitOf(id));
         break;
     case kStretch:
+    case kKeyTrack:
         std::snprintf(display, size, "%.0f%%", value);
         break;
+    case kGlide:
+    case kBendRange:
+        std::snprintf(display, size, "%.0f %s", value, unitOf(id));
+        break;
+    case kRootKey: { // the number first, so text-to-value reads it back; Bitwig calls 60 C3
+        static const char* names[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+        const int key = static_cast<int>(std::lround(value));
+        std::snprintf(display, size, "%d (%s%d)", key, names[key % 12], key / 12 - 2);
+        break;
+    }
     default:
         std::snprintf(display, size, "%.3g %s", value, unitOf(id));
         break;

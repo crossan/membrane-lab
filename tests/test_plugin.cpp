@@ -73,6 +73,34 @@ clap_event_note noteOn(uint32_t time, double velocity) {
     return e;
 }
 
+clap_event_note keyOn(uint32_t time, int16_t key) {
+    clap_event_note e = noteOn(time, 1.0);
+    e.key = key;
+    return e;
+}
+
+clap_event_midi midiEvent(uint32_t time, uint8_t status, uint8_t a, uint8_t b) {
+    clap_event_midi e{};
+    e.header = {sizeof(e), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, 0};
+    e.port_index = 0;
+    e.data[0] = status;
+    e.data[1] = a;
+    e.data[2] = b;
+    return e;
+}
+
+clap_event_note_expression tuningEvent(uint32_t time, double semitones) {
+    clap_event_note_expression e{};
+    e.header = {sizeof(e), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_EXPRESSION, 0};
+    e.expression_id = CLAP_NOTE_EXPRESSION_TUNING;
+    e.note_id = -1;
+    e.port_index = 0;
+    e.channel = 0;
+    e.key = -1;
+    e.value = semitones;
+    return e;
+}
+
 clap_event_param_value paramEvent(uint32_t time, clap_id id, double value) {
     clap_event_param_value e{};
     e.header = {sizeof(e), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0};
@@ -152,7 +180,7 @@ int main() {
 
     const uint32_t nParams = params->count(plugin);
     bool infoOk = true, textOk = true;
-    clap_id decayId = CLAP_INVALID_ID, sizeId = CLAP_INVALID_ID;
+    clap_id decayId = CLAP_INVALID_ID, sizeId = CLAP_INVALID_ID, trackId = CLAP_INVALID_ID, bendRangeId = CLAP_INVALID_ID;
     for (uint32_t i = 0; i < nParams; ++i) {
         clap_param_info info{};
         double v = 0, back = 0;
@@ -167,8 +195,10 @@ int main() {
         if (!textOk) { std::printf("      text round trip failed: %s '%s' -> %g\n", info.name, text, back); textOk = true; infoOk = false; }
         if (std::strcmp(info.name, "Decay") == 0) decayId = info.id;
         if (std::strcmp(info.name, "Size") == 0) sizeId = info.id;
+        if (std::strcmp(info.name, "Key Tracking") == 0) trackId = info.id;
+        if (std::strcmp(info.name, "Bend Range") == 0) bendRangeId = info.id;
     }
-    check(nParams == 15 && infoOk, "15 parameters, info, defaults, text round trip", nParams);
+    check(nParams == 19 && infoOk, "19 parameters, info, defaults, text round trip", nParams);
 
     // Process: silence, then a hit placed at frame 100 of a block.
     check(plugin->activate(plugin, 48000.0, 1, 512) && plugin->start_processing(plugin), "activate and start processing", 1);
@@ -269,6 +299,44 @@ int main() {
     other->stop_processing(other);
     other->deactivate(other);
     other->destroy(other);
+
+    // Pitch: CLAP note keys, MIDI notes, MIDI pitch bend and CLAP tuning all
+    // reach the head. Each run is a fresh instance with Key Tracking set by
+    // `track`, then the events at frame 0; it returns 4 blocks of the left channel.
+    auto play = [&](double track, std::vector<const clap_event_header*> events) {
+        const clap_plugin* p = create();
+        const auto* pp = static_cast<const clap_plugin_params*>(p->get_extension(p, CLAP_EXT_PARAMS));
+        EventList setup;
+        const auto t = paramEvent(0, trackId, track);
+        const auto range = paramEvent(0, bendRangeId, 12.0);
+        setup.events = {&t.header, &range.header};
+        pp->flush(p, &setup.in, &noOutput);
+        std::vector<float> out;
+        if (p->activate(p, 48000.0, 1, 512) && p->start_processing(p)) {
+            Runner r(p, 512);
+            EventList first, rest;
+            first.events = std::move(events);
+            for (int b = 0; b < 4; ++b) {
+                r.run(b == 0 ? first : rest);
+                out.insert(out.end(), r.left.begin(), r.left.end());
+            }
+            p->stop_processing(p);
+            p->deactivate(p);
+        }
+        p->destroy(p);
+        return out;
+    };
+    const auto c60 = keyOn(0, 60), c72 = keyOn(0, 72);
+    const auto m72 = midiEvent(0, 0x90, 72, 127);
+    const auto bendUp = midiEvent(0, 0xe0, 0x7f, 0x7f); // full up: +12 with Bend Range 12
+    const auto tuneUp = tuningEvent(0, 12.0);
+    const auto root = play(100.0, {&c60.header}), octave = play(100.0, {&c72.header});
+    check(!root.empty() && root != octave, "Key Tracking 100%: a CLAP note's key sets the pitch", 1);
+    check(play(0.0, {&c72.header}) == root, "Key Tracking 0: the key changes nothing", 1);
+    check(play(100.0, {&m72.header}) == octave, "a MIDI note's key does the same as a CLAP note's", 1);
+    const auto bent = play(100.0, {&bendUp.header, &c60.header});
+    check(bent != root && bent.size() == octave.size(), "MIDI pitch bend reaches the head", 1);
+    check(play(100.0, {&c60.header, &tuneUp.header}) == octave, "CLAP tuning expression +12 = an octave up", 1);
 
     plugin->destroy(plugin);
     entry->deinit();
