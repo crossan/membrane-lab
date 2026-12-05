@@ -11,8 +11,9 @@ about anything that sounds wrong, crashes, or is confusing.
 - macOS 13 Ventura or later.
 - Logic Pro, which uses the Audio Unit version (`Membrane.component`), or a
   host that loads CLAP plugins (`Membrane.clap`). Membrane is developed in
-  Bitwig Studio. The Audio Unit passes Apple's validation but hasn't been
-  played in Logic yet, so your reports from Logic are especially welcome.
+  Bitwig Studio and has been tried in Logic, side chain included. You're
+  its first real Logic user, so your reports from Logic are especially
+  welcome.
 
 ## Installing
 
