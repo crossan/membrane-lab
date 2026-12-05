@@ -101,11 +101,14 @@ equation with two loss terms and optional bending stiffness (Bilbao,
   that the pressure pushes in and out of a hole in the shell (a Helmholtz
   resonator, with a loss set by its Q); `cavity().portVelocity()` is its
   sound. Energy-conserving, like the mallet.
+- `Drum::setMarble()` puts a ball on the head: gravity holds it there, the
+  head throws it when it moves faster than gravity can follow (a rattle),
+  and the slope under it rolls it downhill.
 - Objects and connections (`Drum.h`): the mallet is a `PointMass` joined to a
   patch of the membrane by a `HertzContact`. `Drum` is the scene. Each sample
   the membrane writes its next step without external forces
-  (`beginStep()`), each connection solves its force and pushes both sides,
-  and the membrane advances (`endStep()`). Every connection either conserves
+  (`beginStep()`), the contacts' forces are solved together and pushed into
+  both sides, and the membrane advances (`endStep()`). Every connection either conserves
   energy or only removes it, so the energy tests cover whole scenes. The
   membrane itself knows nothing of mallets; it offers patches (`makePatch`,
   `average`, `push`).
@@ -127,7 +130,11 @@ times past the limit), the pitch rise of a large (0,1) mode against the
 Duffing oscillator, and float stability under a very hard hit. With the air
 cavity, they check energy (sealed and ported, plain and stiff with stretch),
 that loss only removes it, the (0,1) rise against exact theory, the port
-against Helmholtz behind a near-rigid head, and float stability.
+against Helmholtz behind a near-rigid head, and float stability. With the
+marble, they check energy (held still, with and without a cavity), that a
+rolling marble's drum only loses energy, that at rest the contact carries
+its weight, that a hard hit makes it rattle and a soft one does not, that it
+rolls downhill, and a long float run with hits.
 
 ## Phase 1 to-do
 
@@ -181,7 +188,7 @@ a GUI.
 - [x] Stretch (tension modulation): tension rises with how far the head is bulged, so hard hits start sharp and glide down. SAV form: one exact scalar solve per sample, energy conserved to 1e-13, and the stretch energy tracks the real bulge within 0.01%. The pitch rise of a large (0,1) mode is within 1.2% of the Duffing prediction. A slack head hit hard would raise c² 200-fold, so the rise levels off (tanh) at `stretchLimit · c²`, and the grid is built for that wave speed. The scheme stays stable without that headroom, but past it the stretch drains away into the grid's highest modes. Plugin: Stretch (parameter 15), cubic, 0 = none, 21.5% ≈ a real Mylar head (on a slack head hit hard, 1.5% sharp at the start), 100% = 100× that (up to √2 sharp, gliding down over about 0.4 s). Cost: about twice a plain point, but the headroom halves the points, so CPU is about unchanged. Off, the output is byte-identical to before.
 - [x] Note pitch → tension, single voice: Key Tracking (0–100%, default 0 so Drum Machine pads are unchanged), Root Key, Glide and Bend Range (parameters 16–19), plus MIDI pitch bend and CLAP tuning expressions (MPE). A note on a ringing head retunes the ring: at once, or sliding over Glide. An octave up measures 1.993×, a 200 ms glide to a fifth arrives within 1%, and bends and tuning are within 1%. During a glide the grid holds the highest pitch on the way and the head is retuned every 32 samples, so it costs no more CPU. A change at the same sample as a hit, before it sounds, now gets the hit made on the new grid (MPE tuning arrives just after its note). With no keys sent, output is byte-identical to before, except where a setting changed the grid at the same sample as a hit (a 3 s scripted run with sweeps, swaps and chokes is identical once settings come before the notes).
 - [x] Air cavity: the air under the head is a spring on the volume the head sweeps (`AirCavity` in `Drum.h`, a whole-head patch), with an optional port (a Helmholtz plug of air). Energy-conserving linear form, one exact scalar per sample, energy conserved to 5e-14 with a mallet, stiffness, stretch and a port. The mallet's patch overlaps the cavity's, so the two are solved together: the cavity is linear, so the mallet sees it as a shift in its free compression and compliance, and both stay exact. The (0,1) rise matches exact kettledrum theory (modes J0(kr) − J0(kR)) to 0.4%; a port behind a near-rigid head rings within 0.01% of Helmholtz. A real head is not rigid, so in the drum the "boom" mode sits below Helmholtz (76 Hz against 95 for a 15 cm head, 30 cm shell, 4 cm port). Plugin: Shell Depth (0 = open), Port Size, Port Mic (parameters 20–22). Cost: the volume sum is folded into the update loop (almost free); the even push on the whole head shares the stretch pass, or is one more pass (about 0.3 of a plain point, counted in the Grid Budget). Off, the output is byte-identical to before.
-- [ ] Marble on the head: gravity and a Hertz contact. The slope of the head under it pushes it sideways, so it wanders and can fall off the rim. A moving contact needs a smooth way of spreading force over nearby grid points.
+- [x] Marble on the head (`Marble` in `Drum.h`): a mass pulled into the head by gravity, touching it through a Hertz sphere contact (α = 1.5), so the head throws it and it lands again (a rattle). The slope under it pushes it sideways (rolling, with rolling resistance), and it bounces off the rim rather than falling off. Its patch is rebuilt each sample as it moves; its weight eases in over 50 ms so placing it makes no thump. Contacts are now **solved together** (`Drum::solveContacts`): through shared patches and the air, each compression depends on every force, so the per-contact Hertz solves are iterated against each other until they agree. With the marble held still, energy is conserved to 1e-13, with a cavity too (solving one contact after another gave 6e-9). At rest the contact carries its weight to 0.02%; a 5 m/s hit throws a 5 g marble off 33 times in half a second, a tiny tap never. Rolling is not exactly energy-conserving (the patch moves between steps), but energy never rose in testing. Plugin: Marble Mass (0 = none), Position, Angle (parameters 23–25). No measurable CPU. Without a marble, output is byte-identical to before.
 - [ ] Voice-coil actuator: a cone mass on a preloaded spring, driven by sidechain audio and touching the head through a contact. With little preload it leaves the head and slaps back; with more it stays on and drives the head. Needs a sidechain audio input.
 - [ ] Bow: friction that depends on the bow's speed relative to the head under it, solved per sample like the mallet. Pressure and speed suit MPE pressure.
 - [ ] Strings as objects; a marble on a string touching the head (buzz, like snares or a sitar's buzzing bridge)

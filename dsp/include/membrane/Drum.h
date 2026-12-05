@@ -45,6 +45,16 @@
 // mallet's: the two are solved together. The cavity is linear, so the mallet
 // sees it as a shift in its free compression and its compliance, and both
 // stay exact.
+//
+// The marble (Marble) is a ball resting on the head: a PointMass pulled into
+// the head by gravity, touching it through a HertzContact (alpha = 1.5, a
+// sphere), so the head can throw it up and it lands again (a rattle). The
+// slope of the head under it pushes it sideways (F grad u), so it rolls
+// downhill, slowed by rolling resistance, and bounces off the rim. Its patch
+// moves with it, rebuilt each sample. Gravity's potential is -M g z, so a
+// marble that is not rolling conserves energy exactly; rolling moves the
+// patch between steps, which is not exactly energy-conserving, so rolling
+// resistance keeps it on the safe side.
 
 #include "membrane/CircularMembrane.h"
 
@@ -107,6 +117,14 @@ struct HertzContact {
     // how much eta[n+1] falls per newton (both sides together). Finds the
     // energy-conserving force, advances eta, and returns the force.
     double solve(double free, double compliance) {
+        double next;
+        const double f = forceFor(free, compliance, next);
+        commit(next);
+        return f;
+    }
+
+    // The force solve() would find, and eta[n+1], changing nothing.
+    double forceFor(double free, double compliance, double& etaNext) const {
         const double e0 = etaPrev; // eta[n-1]
         const double target = free - e0;
 
@@ -147,9 +165,13 @@ struct HertzContact {
             }
             f = secant(r, slope);
         }
-        etaPrev = eta;
-        eta = e0 + r;
+        etaNext = e0 + r;
         return f;
+    }
+
+    void commit(double etaNext) {
+        etaPrev = eta;
+        eta = etaNext;
     }
 
     // Clear of the other side and moving away.
@@ -157,6 +179,18 @@ struct HertzContact {
 
     // Averaged over eta[n-1] and eta[n], on the membrane's energy() time grid.
     double energy() const { return 0.5 * (potential(eta) + potential(etaPrev)); }
+};
+
+// One contact's share of a step, for Drum's joint solve: with forces F on
+// every contact, this contact's compression at n+1 is
+//   free - sum over contacts j of C_ij F_j,
+// where C_ii is `compliance` (both sides giving to its own force) and the
+// rest come from shared patches and shared air.
+template <typename T>
+struct Contact {
+    HertzContact* felt;
+    const typename CircularMembrane<T>::Patch* patch;
+    double free, compliance;
 };
 
 // A felt mallet: a PointMass joined to a patch of the membrane by a
@@ -190,23 +224,22 @@ public:
         active_ = true;
     }
 
-    // What another (linear) connection on the same head adds: the felt's
-    // compression at n+1 is free - compliance * F, and these add to both.
-    struct Load {
-        double free = 0, compliance = 0;
-    };
-
-    // Between the head's beginStep() and endStep(): solve the felt force,
-    // push the head, move the mallet.
-    void interact(CircularMembrane<T>& head, Load load = {}) {
+    // Between the head's beginStep() and endStep(), with Drum solving: the
+    // felt's compression at n+1 with no force on it, and how far it falls per
+    // newton of its own force (head and mallet both give).
+    Contact<T> begin(CircularMembrane<T>& head) {
         using When = typename CircularMembrane<T>::When;
-        const double forceToU = head.forceToDisplacement();
-        const double forceToZ = body_.forceToPosition(k_);
-        const double compliance = forceToU * head.patchW2(patch_) + forceToZ + load.compliance;
-        const double zFree = body_.next();
-        const double force = felt_.solve(zFree - head.average(patch_, When::Next) + load.free, compliance);
-        head.push(patch_, force, forceToU);
-        body_.advance(zFree - forceToZ * force);
+        zFree_ = body_.next();
+        forceToZ_ = body_.forceToPosition(k_);
+        return {&felt_, &patch_, zFree_ - head.average(patch_, When::Next),
+                head.forceToDisplacement() * head.patchW2(patch_) + forceToZ_};
+    }
+
+    // The force found: push the head, move the mallet.
+    void finish(CircularMembrane<T>& head, double force, double etaNext) {
+        head.push(patch_, force, head.forceToDisplacement());
+        body_.advance(zFree_ - forceToZ_ * force);
+        felt_.commit(etaNext);
         // Clear of the head and moving away: the player lifts the stick.
         if (felt_.separating()) active_ = false;
     }
@@ -237,8 +270,158 @@ private:
     PointMass body_;
     HertzContact felt_;
     MalletParams params_;
-    double k_ = 0;
+    double k_ = 0, zFree_ = 0, forceToZ_ = 0;
     bool active_ = false;
+};
+
+// A ball on the head, for Drum::setMarble.
+struct MarbleParams {
+    double mass = 0.005;        // kg (a 5 g glass marble)
+    double stiffness = 5e8;     // K, N/m^1.5: glass on a Mylar head, roughly
+    double exponent = 1.5;      // Hertz, sphere on a flat
+    double width = 0.01;        // m, the patch it presses on (at least 3 grid cells)
+    double gravity = 9.81;      // m/s^2, into the head
+    double rollingLoss = 2.0;   // 1/s: how fast rolling slows
+    double rimBounce = 0.5;     // speed kept when it bounces off the rim
+    double settleTime = 0.05;   // s: gravity eases in when placed, so placing it makes no thump
+};
+
+// A ball resting on, rattling on and rolling over the head.
+template <typename T>
+class Marble {
+public:
+    using Patch = typename CircularMembrane<T>::Patch;
+    using When = typename CircularMembrane<T>::When;
+    void reserve(std::size_t points) { patch_.reserve(points); }
+
+    // Put it at rest on the head at x, y (units of the radius), just touching.
+    void place(CircularMembrane<T>& head, double x, double y, const MarbleParams& m) {
+        if (m.mass <= 0 || m.stiffness <= 0 || m.exponent < 1 || m.width <= 0 || m.gravity < 0 || m.rollingLoss < 0 ||
+            m.rimBounce < 0 || m.settleTime < 0)
+            throw std::invalid_argument("invalid marble parameters");
+        params_ = m;
+        x_ = x;
+        y_ = y;
+        vx_ = vy_ = 0.0;
+        body_.mass = m.mass;
+        felt_.stiffness = m.stiffness;
+        felt_.exponent = m.exponent;
+        on_ = true;
+        settle(head);
+    }
+
+    void remove() {
+        on_ = false;
+        patch_.clear();
+    }
+    bool on() const { return on_; }
+
+    // At rest on the head as it is now (after a reset, or placing): just
+    // touching, with gravity easing in again.
+    void settle(CircularMembrane<T>& head) {
+        if (!on_) return;
+        attach(head);
+        body_.z = body_.zPrev = head.average(patch_, When::Now);
+        felt_.eta = felt_.etaPrev = 0.0;
+        vx_ = vy_ = 0.0;
+        settled_ = 0.0;
+    }
+
+    // Onto another grid (or the same one retuned): the ball keeps its place
+    // and motion; the compression is read from the new head.
+    void attach(CircularMembrane<T>& head) {
+        if (!on_) return;
+        k_ = head.timeStep();
+        radius_ = head.params().radius;
+        rebuild(head);
+        felt_.eta = body_.z - head.average(patch_, When::Now);
+        felt_.etaPrev = body_.zPrev - head.average(patch_, When::Before);
+        moved_ = false;
+    }
+
+    const Patch& patch() const { return patch_; }
+
+    // Between the head's beginStep() and endStep(), with Drum solving; see Mallet::begin.
+    Contact<T> begin(CircularMembrane<T>& head) {
+        if (moved_) { // the patch moved last step: compression at n and n-1 under it now
+            felt_.eta = body_.z - head.average(patch_, When::Now);
+            felt_.etaPrev = body_.zPrev - head.average(patch_, When::Before);
+            moved_ = false;
+        }
+        const double ease = params_.settleTime > 0 ? std::min(1.0, settled_ / params_.settleTime) : 1.0;
+        settled_ += k_;
+        gravityNow_ = ease * params_.gravity;
+        zFree_ = body_.next() + k_ * k_ * gravityNow_;
+        forceToZ_ = body_.forceToPosition(k_);
+        return {&felt_, &patch_, zFree_ - head.average(patch_, When::Next),
+                head.forceToDisplacement() * head.patchW2(patch_) + forceToZ_};
+    }
+
+    // The force found: push the head, move the ball up and down, then roll it.
+    void finish(CircularMembrane<T>& head, double force, double etaNext) {
+        head.push(patch_, force, head.forceToDisplacement());
+        body_.advance(zFree_ - forceToZ_ * force);
+        felt_.commit(etaNext);
+
+        // Sideways: the contact force along the slope (towards larger u, downhill),
+        // rolling resistance; a rolling ball's inertia is 7/5 of its mass.
+        double gx, gy;
+        head.slope(patch_, When::Now, gx, gy);
+        const double inertia = 1.4 * params_.mass;
+        const double damp = std::exp(-params_.rollingLoss * k_);
+        vx_ = (vx_ + k_ * force * gx / inertia) * damp;
+        vy_ = (vy_ + k_ * force * gy / inertia) * damp;
+        double px = x_ * radius_ + k_ * vx_, py = y_ * radius_ + k_ * vy_;
+        // The rim: bounce back inside, keeping part of the speed.
+        const double edge = kEdge * radius_, r = std::hypot(px, py);
+        if (r > edge) {
+            const double nx = px / r, ny = py / r, vn = vx_ * nx + vy_ * ny;
+            if (vn > 0) {
+                vx_ -= (1.0 + params_.rimBounce) * vn * nx;
+                vy_ -= (1.0 + params_.rimBounce) * vn * ny;
+            }
+            px = nx * edge;
+            py = ny * edge;
+        }
+        if (px != x_ * radius_ || py != y_ * radius_) {
+            x_ = px / radius_;
+            y_ = py / radius_;
+            rebuild(head); // the next step reads the head where the ball now is
+            moved_ = true;
+        }
+    }
+
+    // Kinetic (up-down and rolling), contact, and gravity (-M g z), on the
+    // membrane's energy() time grid.
+    double energy() const {
+        if (!on_) return 0.0;
+        const double vr2 = vx_ * vx_ + vy_ * vy_;
+        return body_.kineticEnergy(k_) + felt_.energy() + 0.7 * params_.mass * vr2 -
+               params_.mass * gravityNow_ * 0.5 * (body_.z + body_.zPrev);
+    }
+
+    bool inContact() const { return on_ && felt_.eta > 0.0; }
+    double x() const { return x_; } // units of the radius
+    double y() const { return y_; }
+    double height() const { return body_.z; } // m, along u (positive is into the head)
+    const MarbleParams& params() const { return params_; }
+
+    // How far from the centre it can go: its patch must stay on the head.
+    static constexpr double kEdge = 0.92;
+
+private:
+    void rebuild(const CircularMembrane<T>& head) {
+        const double width = std::max(params_.width, 3.0 * head.gridSpacing());
+        head.makePatch(x_, y_, width, patch_);
+    }
+
+    Patch patch_;
+    PointMass body_;
+    HertzContact felt_;
+    MarbleParams params_;
+    double x_ = 0, y_ = 0, vx_ = 0, vy_ = 0; // place in units of the radius; velocity in m/s
+    double k_ = 0, radius_ = 1, settled_ = 0, gravityNow_ = 0, zFree_ = 0, forceToZ_ = 0;
+    bool on_ = false, moved_ = false;
 };
 
 // The air under the head, for Drum::setCavity.
@@ -257,8 +440,6 @@ class AirCavity {
 public:
     using Patch = typename CircularMembrane<T>::Patch;
     using When = typename CircularMembrane<T>::When;
-    using Load = typename Mallet<T>::Load;
-
     bool on() const { return params_.volume > 0; }
 
     // New settings, keeping the port's motion. Call attach() after.
@@ -309,16 +490,16 @@ public:
         gain_ = 0.5 * stiffness_ / (1.0 + 0.5 * stiffness_ * compliance_);
     }
 
-    // The cavity as the mallet on `patch` sees it, for a joint solve: a
-    // force F on the patch moves the head's volume, so the pressure becomes
-    // p0 + dp F, and the pressure moves the patch back.
-    Load loadOn(const CircularMembrane<T>& head, const Patch& patch) const {
-        const double cross = forceToU_ * head.crossW2(patch, whole_); // patch average per newton on the other
-        const double p0 = pressureNow(head);
-        const double dp = gain_ * area_ * cross;                       // pressure per newton of mallet force
-        // The patch's average at n+1 gains -cross * area * p.
-        return {cross * area_ * p0, -cross * area_ * dp};
+    // For the joint solve. A force F_j on a patch j raises the volume by
+    // reach_j F_j, so the pressure is pressureNow() + gain() sum reach_j F_j;
+    // a pressure p lowers a patch i's average by reach_i p.
+    double reach(const CircularMembrane<T>& head, const Patch& patch) const {
+        return area_ * forceToU_ * head.crossW2(patch, whole_);
     }
+    double gain() const { return gain_; }
+    // p = K (V[n+1] + V[n-1]) / 2 with V[n+1] = free - compliance p, for the
+    // head as it is now.
+    double pressureNow(const CircularMembrane<T>& head) const { return gain_ * (freeVolume(head) + volumePrev_); }
 
     // Solve the pressure, push the head, move the port.
     void interact(CircularMembrane<T>& head) {
@@ -352,10 +533,6 @@ private:
     double freeVolume(const CircularMembrane<T>& head) const {
         return area_ * head.average(whole_, When::Next) - portArea_ * xFree_;
     }
-    // p = K (V[n+1] + V[n-1]) / 2 with V[n+1] = free - compliance p.
-    double pressureNow(const CircularMembrane<T>& head) const {
-        return gain_ * (freeVolume(head) + volumePrev_);
-    }
 
     CavityParams params_;
     Patch whole_;
@@ -377,7 +554,10 @@ public:
 
     // Buffers for heads up to maxSide points on a side. After this, and the
     // head's own reserve(), hits and steps allocate nothing.
-    void reserve(std::size_t maxSide) { mallet_.reserve(maxSide * maxSide); }
+    void reserve(std::size_t maxSide) {
+        mallet_.reserve(maxSide * maxSide);
+        marble_.reserve(maxSide * maxSide);
+    }
 
     // Attach to another membrane, such as one with a new grid that has taken
     // over the vibration. Patches belong to a grid, so the mallet is dropped.
@@ -386,6 +566,7 @@ public:
         head_ = &head;
         mallet_.clear();
         cavity_.attach(head);
+        marble_.attach(head);
     }
 
     // Air under the head (volume 0: none). Applies at once, to a ringing head too.
@@ -397,7 +578,15 @@ public:
 
     // After head().retune(): the head's area and coefficients changed under
     // the cavity, so it reads the head again.
-    void headRetuned() { cavity_.attach(*head_); }
+    void headRetuned() {
+        cavity_.attach(*head_);
+        marble_.attach(*head_);
+    }
+
+    // A marble resting on the head at x, y (units of the radius), or move it there.
+    void setMarble(double x, double y, const MarbleParams& m = MarbleParams{}) { marble_.place(*head_, x, y, m); }
+    void removeMarble() { marble_.remove(); }
+    const Marble<T>& marble() const { return marble_; }
 
     CircularMembrane<T>& head() { return *head_; }
     const CircularMembrane<T>& head() const { return *head_; }
@@ -409,13 +598,17 @@ public:
     // Advance one sample. Returns the membrane velocity at the pickup, in m/s.
     T step() {
         head_->beginStep();
-        if (cavity_.on()) {
-            cavity_.prepare(*head_);
-            if (mallet_.active()) mallet_.interact(*head_, cavity_.loadOn(*head_, mallet_.patch()));
-            cavity_.interact(*head_);
-        } else if (mallet_.active()) {
-            mallet_.interact(*head_);
-        }
+        const bool air = cavity_.on();
+        if (air) cavity_.prepare(*head_);
+        Contact<T> c[2];
+        int n = 0, malletAt = -1, marbleAt = -1;
+        if (mallet_.active()) { malletAt = n; c[n++] = mallet_.begin(*head_); }
+        if (marble_.on()) { marbleAt = n; c[n++] = marble_.begin(*head_); }
+        double force[2] = {0, 0}, next[2] = {0, 0};
+        if (n > 0) solveContacts(c, n, air, force, next);
+        if (malletAt >= 0) mallet_.finish(*head_, force[malletAt], next[malletAt]);
+        if (marbleAt >= 0) marble_.finish(*head_, force[marbleAt], next[marbleAt]);
+        if (air) cavity_.interact(*head_); // the pressure the solve assumed
         return head_->endStep();
     }
 
@@ -424,19 +617,57 @@ public:
         head_->reset();
         mallet_.clear();
         cavity_.reset();
+        marble_.settle(*head_); // stays where it is, at rest
     }
 
     // Membrane (its energy() is per unit density) plus mallet, in joules.
     double totalEnergy() const {
-        return head_->params().density * head_->energy() + mallet_.energy() + cavity_.energy();
+        return head_->params().density * head_->energy() + mallet_.energy() + cavity_.energy() + marble_.energy();
     }
     double malletEnergy() const { return mallet_.energy(); }
     bool malletInContact() const { return mallet_.inContact(); }
     bool malletActive() const { return mallet_.active(); }
 
 private:
+    // The contacts' forces together. Through the head (shared patches) and
+    // the air, each compression depends on every force:
+    //   eta_i = free_i - sum_j C_ij F_j,
+    // C_ij = forceToU crossW2(i, j) - reach_i gain reach_j (+ the body's own
+    // give on the diagonal). Each contact's force is solved in turn with the
+    // others held, until they agree (block Gauss-Seidel: the coupling between
+    // separate patches is weak, so it settles in a few rounds).
+    void solveContacts(Contact<T>* c, int n, bool air, double* force, double* next) {
+        const double forceToU = head_->forceToDisplacement();
+        double reach[2] = {0, 0}, C[2][2] = {{0, 0}, {0, 0}};
+        if (air) {
+            const double p0 = cavity_.pressureNow(*head_);
+            for (int i = 0; i < n; ++i) {
+                reach[i] = cavity_.reach(*head_, *c[i].patch);
+                c[i].free += reach[i] * p0;
+            }
+        }
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j)
+                C[i][j] = (i == j ? c[i].compliance : forceToU * head_->crossW2(*c[i].patch, *c[j].patch)) -
+                          reach[i] * cavity_.gain() * reach[j];
+        for (int round = 0; round < 50; ++round) {
+            double change = 0.0, size = 0.0;
+            for (int i = 0; i < n; ++i) {
+                double free = c[i].free;
+                for (int j = 0; j < n; ++j)
+                    if (j != i) free -= C[i][j] * force[j];
+                const double f = c[i].felt->forceFor(free, C[i][i], next[i]);
+                change = std::max(change, std::fabs(f - force[i]));
+                size = std::max(size, std::fabs(f));
+                force[i] = f;
+            }
+            if (n == 1 || change <= 1e-14 * size) break;
+        }
+    }
+
     CircularMembrane<T>* head_;
     Mallet<T> mallet_;
+    Marble<T> marble_;
     AirCavity<T> cavity_;
 };
 

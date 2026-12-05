@@ -419,6 +419,21 @@ public:
         return a;
     }
 
+    // Weighted slope of the head over a patch, du/dx and du/dy (central
+    // differences), for objects the slope pushes sideways. Not for whole patches.
+    void slope(const Patch& s, When when, double& dx, double& dy) const {
+        const std::vector<T>& g = when == When::Now ? u_ : when == When::Before ? u1_ : u2_;
+        const std::size_t n = n_;
+        double sx = 0.0, sy = 0.0;
+        for (std::size_t l = 0; l < s.idx.size(); ++l) {
+            const std::size_t c = s.idx[l];
+            sx += s.w[l] * (static_cast<double>(g[c + 1]) - static_cast<double>(g[c - 1]));
+            sy += s.w[l] * (static_cast<double>(g[c + n]) - static_cast<double>(g[c - n]));
+        }
+        dx = sx / (2.0 * h_);
+        dy = sy / (2.0 * h_);
+    }
+
     // sum w^2 of a patch as a force on it sees it: with Stretch, the rest of
     // the head gives a little (a push also raises the tension that resists
     // it), so less than sumW2. The patch's compliance is

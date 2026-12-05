@@ -688,6 +688,164 @@ void cavityFloatStaysStable() {
     check(finite && peak < 20.0f, "cavity float hard hit stays bounded (peak m/s)", peak);
 }
 
+// A marble held in place (no rolling) conserves the whole scene's energy,
+// gravity included, as it rattles: alone, and with a sealed cavity.
+void marbleEnergyIsConserved() {
+    for (bool air : {false, true}) {
+        auto p = smallDrum();
+        p.t60 = 0.0;
+        p.hfDamping = 0.0;
+        Rig<double> rig(p);
+        if (air) {
+            membrane::CavityParams c;
+            c.volume = 0.004;
+            rig.drum.setCavity(c);
+        }
+        membrane::MarbleParams m;
+        m.settleTime = 0.0;
+        m.rollingLoss = 1e12; // held in place
+        rig.drum.setMarble(-0.4, 0.3, m);
+        rig.drum.hitMallet(0.4, -0.2, 5.0);
+        rig.drum.step();
+        const double e0 = rig.drum.totalEnergy();
+        double worst = 0.0;
+        int leaves = 0;
+        bool was = true;
+        for (int n = 0; n < 20000; ++n) {
+            rig.drum.step();
+            worst = std::max(worst, std::fabs(rig.drum.totalEnergy() - e0) / e0);
+            const bool touching = rig.drum.marble().inContact();
+            if (was && !touching) ++leaves;
+            was = touching;
+        }
+        std::printf("      the marble left the head %d times\n", leaves);
+        check(worst < 1e-9, air ? "marble lossless energy drift, with a cavity" : "marble lossless energy drift (held in place)",
+              worst);
+    }
+}
+
+// Rolling moves the patch between steps, which is not exactly
+// energy-conserving; with the drum's losses, energy must still only fall
+// (to within a little) and end far lower.
+void marbleRollingLossyEnergy() {
+    auto p = smallDrum();
+    p.t60 = 0.8;
+    p.hfDamping = 0.002;
+    Rig<double> rig(p);
+    membrane::MarbleParams m;
+    m.settleTime = 0.0;
+    rig.drum.setMarble(0.2, 0.1, m);
+    rig.drum.hitMallet(-0.3, 0.2, 6.0);
+    rig.drum.step();
+    double prev = rig.drum.totalEnergy(), worstRise = 0.0;
+    const double e0 = prev;
+    double travelled = 0.0, x0 = rig.drum.marble().x(), y0 = rig.drum.marble().y();
+    for (int n = 0; n < 48000; ++n) {
+        rig.drum.step();
+        const double e = rig.drum.totalEnergy();
+        worstRise = std::max(worstRise, (e - prev) / e0);
+        prev = e;
+        travelled = std::max(travelled, std::hypot(rig.drum.marble().x() - x0, rig.drum.marble().y() - y0));
+    }
+    std::printf("      the marble moved up to %.2g radii from where it started\n", travelled);
+    check(worstRise < 1e-6, "rolling marble: energy rises at most a trace (worst rise)", worstRise);
+    // The mallet flies off with its energy (kept in the total): look at the drum's.
+    const double drum0 = e0 - rig.drum.malletEnergy(), drumEnd = prev - rig.drum.malletEnergy();
+    check(drumEnd < 0.1 * drum0, "rolling marble: the drum's energy decays (final / initial)", drumEnd / drum0);
+}
+
+// At rest the contact carries the marble's weight: K eta^1.5 = M g.
+void marbleRestsOnItsWeight() {
+    auto p = smallDrum();
+    p.t60 = 0.2;
+    p.hfDamping = 0.002;
+    Rig<double> rig(p);
+    membrane::MarbleParams m;
+    rig.drum.setMarble(0.3, 0.0, m);
+    for (int n = 0; n < 48000; ++n) rig.drum.step();
+    const auto& b = rig.drum.marble();
+    const double eta = b.height() - rig.head.average(b.patch(), membrane::CircularMembrane<double>::When::Now);
+    const double force = m.stiffness * std::pow(std::max(eta, 0.0), m.exponent);
+    std::printf("      contact force %.5f N, weight %.5f N\n", force, m.mass * m.gravity);
+    check(std::fabs(force / (m.mass * m.gravity) - 1.0) < 1e-3, "marble at rest: contact carries its weight", force);
+}
+
+// A hard hit throws the marble off and it lands again (a rattle); a soft
+// one leaves it sitting.
+void marbleRattles() {
+    auto leaves = [](double speed) {
+        auto p = smallDrum();
+        p.t60 = 1.0;
+        Rig<double> rig(p);
+        rig.drum.setMarble(-0.3, 0.2);
+        for (int n = 0; n < 4800; ++n) rig.drum.step(); // settle
+        rig.drum.hitMallet(0.4, 0.0, speed);
+        int count = 0;
+        bool was = true;
+        for (int n = 0; n < 24000; ++n) {
+            rig.drum.step();
+            const bool touching = rig.drum.marble().inContact();
+            if (was && !touching) ++count;
+            was = touching;
+        }
+        return count;
+    };
+    const int hard = leaves(5.0), soft = leaves(0.0005);
+    std::printf("      leaves the head: %d times after a 5 m/s hit, %d after 0.5 mm/s\n", hard, soft);
+    check(hard > 3, "a hard hit makes the marble rattle (times it leaves)", hard);
+    check(soft == 0, "a very soft hit leaves it sitting", soft);
+}
+
+// The slope pushes the marble downhill: on a head pressed into a bowl
+// (deepest at the centre), a marble off-centre starts towards the centre.
+void marbleRollsDownhill() {
+    const double j01 = 2.404825557695773;
+    auto p = smallDrum();
+    p.t60 = 0.0;
+    Rig<double> rig(p);
+    rig.head.setShape([&](double x, double y) {
+        const double r = std::hypot(x, y);
+        return r < 1.0 ? 2e-3 * besselJ(0, j01 * r) : 0.0;
+    });
+    membrane::MarbleParams m;
+    m.settleTime = 0.0;
+    m.rollingLoss = 0.0;
+    rig.drum.setMarble(0.5, 0.0, m);
+    for (int n = 0; n < 20; ++n) rig.drum.step();
+    std::printf("      after 20 samples: x %.6f (started at 0.5)\n", rig.drum.marble().x());
+    check(rig.drum.marble().x() < 0.5 && std::fabs(rig.drum.marble().y()) < 1e-9, "marble rolls downhill, towards the centre",
+          rig.drum.marble().x());
+}
+
+// Float, hard hits, a rolling marble with a cavity and stretch, 4 s:
+// finite, bounded, and the marble never leaves the head's area.
+void marbleFloatStaysStable() {
+    auto p = smallDrum();
+    p.t60 = 0.0;
+    p.stretchModulus = kMylar;
+    Rig<float> rig(p);
+    membrane::CavityParams c;
+    c.volume = 0.004;
+    c.portRadius = 0.01;
+    rig.drum.setCavity(c);
+    membrane::MarbleParams m;
+    m.rollingLoss = 0.0;
+    rig.drum.setMarble(0.6, 0.3, m);
+    float peak = 0.0f;
+    bool finite = true;
+    double furthest = 0.0;
+    for (int n = 0; n < 48000 * 4; ++n) {
+        if (n % 24000 == 0) rig.drum.hitMallet(0.0, 0.0, 10.0);
+        const float y = rig.drum.step();
+        finite = finite && std::isfinite(y) && std::isfinite(rig.drum.marble().height());
+        peak = std::max(peak, std::fabs(y));
+        furthest = std::max(furthest, std::hypot(rig.drum.marble().x(), rig.drum.marble().y()));
+    }
+    std::printf("      furthest from the centre: %.3f radii\n", furthest);
+    check(finite && peak < 20.0f && furthest <= membrane::Marble<float>::kEdge + 1e-9,
+          "marble float run stays bounded and on the head", peak);
+}
+
 // What the plugin relies on: after reserve(), reconfiguring (to any grid that
 // fits), hitting, changing decay and stepping never touch the heap.
 void realTimePathDoesNotAllocate() {
@@ -715,6 +873,7 @@ void realTimePathDoesNotAllocate() {
         drum.setHead(d); // a new grid: patches on the old one are gone
         air.volume = round == 2 ? 0.0 : 0.01;
         drum.setCavity(air);
+        drum.setMarble(0.2 * round - 0.3, 0.1);
         drum.hitMallet(0.3, 0.1, 2.0);
         for (int n = 0; n < 2000; ++n) drum.step();
         d.setT60(0.5);
@@ -874,6 +1033,12 @@ int main() {
     cavityRaisesTheFundamentalLikeTheory();
     portMatchesHelmholtz();
     cavityFloatStaysStable();
+    marbleEnergyIsConserved();
+    marbleRollingLossyEnergy();
+    marbleRestsOnItsWeight();
+    marbleRattles();
+    marbleRollsDownhill();
+    marbleFloatStaysStable();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);
     return failures ? 1 : 0;
 }

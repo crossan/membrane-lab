@@ -81,6 +81,8 @@ const char* unitOf(uint32_t id) {
     case kPortMic: return "%";
     case kShellDepth:
     case kPortSize: return "cm";
+    case kMarbleMass: return "g";
+    case kMarbleAngle: return "deg";
     case kGlide: return "ms";
     case kBendRange: return "st";
     default: return "";
@@ -259,7 +261,15 @@ bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, 
         break;
     case kStrike:
     case kPickup:
+    case kMarblePos:
         std::snprintf(display, size, "%.0f%%", value * 100.0);
+        break;
+    case kMarbleMass:
+        if (value <= 0.0) std::snprintf(display, size, "none");
+        else std::snprintf(display, size, "%.3g g", value);
+        break;
+    case kMarbleAngle:
+        std::snprintf(display, size, "%.0f deg", value);
         break;
     case kPickupAngle:
     case kPickupSpread:
@@ -300,14 +310,15 @@ bool MembranePlugin::paramsTextToValue(clap_id id, const char* display, double* 
     if (id >= kParamCount) return false;
     char* end = nullptr;
     if ((id == kShellDepth && std::strncmp(display, "open", 4) == 0) ||
-        (id == kPortSize && std::strncmp(display, "sealed", 6) == 0)) {
+        (id == kPortSize && std::strncmp(display, "sealed", 6) == 0) ||
+        (id == kMarbleMass && std::strncmp(display, "none", 4) == 0)) {
         *value = 0.0;
         return true;
     }
     double v = std::strtod(display, &end);
     if (end == display) return false;
     if (id == kHardness) v = v > 0 ? std::log10(v) : kParams[id].min;
-    if ((id == kStrike || id == kPickup) && std::strchr(display, '%')) v /= 100.0;
+    if ((id == kStrike || id == kPickup || id == kMarblePos) && std::strchr(display, '%')) v /= 100.0;
     *value = std::clamp(v, kParams[id].min, kParams[id].max);
     return true;
 }

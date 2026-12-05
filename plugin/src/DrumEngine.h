@@ -52,6 +52,9 @@ enum ParamId : uint32_t {
     kShellDepth = 19,
     kPortSize = 20,
     kPortMic = 21,
+    kMarbleMass = 22,
+    kMarblePos = 23,
+    kMarbleAngle = 24,
     kParamCount
 };
 
@@ -98,6 +101,11 @@ inline constexpr ParamSpec kParams[kParamCount] = {
     {kShellDepth, "Shell Depth", "Body", 0.0, 100.0, 0.0, Applies::Live}, // cm
     {kPortSize, "Port Size", "Body", 0.0, 10.0, 0.0, Applies::Live},      // radius of a hole in the shell, cm; 0 = sealed
     {kPortMic, "Port Mic", "Body", 0.0, 100.0, 0.0, Applies::Live},       // % of the port's sound in the mix
+    // A ball resting on the head: it rattles when the head throws it and rolls downhill.
+    // Moving Position or Angle puts it there. 0 g = no marble.
+    {kMarbleMass, "Marble Mass", "Marble", 0.0, 50.0, 0.0, Applies::Live},    // g
+    {kMarblePos, "Marble Position", "Marble", 0.0, 0.92, 0.5, Applies::Live}, // fraction of radius from centre
+    {kMarbleAngle, "Marble Angle", "Marble", 0.0, 360.0, 180.0, Applies::Live}, // degrees from the strike line
 };
 
 class DrumEngine {
@@ -123,6 +131,7 @@ public:
         scene_->reserve(maxSide);
         applyPickup();
         applyCavity();
+        applyMarble();
         gridPending_ = false;
         asleep_ = true;
     }
@@ -161,6 +170,9 @@ public:
             applyCavity();
             break;
         case kPortSize: applyCavity(); break;
+        case kMarbleMass:
+        case kMarblePos:
+        case kMarbleAngle: applyMarble(); break;
         case kKeyTrack:
         case kRootKey: // retune at once, no glide: a setting, not a note
             if (key_ >= 0) stopGlide(keyPitch());
@@ -325,6 +337,7 @@ public:
     // A grid change waits for the mallet to leave the head; true until then.
     bool gridPending() const { return gridPending_; }
     bool malletActive() const { return scene_ && scene_->malletActive(); }
+    const Drum<float>* scene() const { return scene_.get(); }
 
     // Membrane velocity in m/s to output. A default hit at full velocity
     // peaks near -7 dBFS with Output Gain at 0 dB.
@@ -373,6 +386,7 @@ private:
         const int cells = wantedCells(gridParams());
         CircularMembrane<float>& old = live();
         if (cells == old.cells() && old.retune(p)) {
+            scene_->headRetuned(); // the marble's patch: the spacing changed
             applyCavity(); // the head's area and coefficients moved under the air
             gridPending_ = false;
             return;
@@ -393,6 +407,19 @@ private:
         if (rehit) scene_->hitMallet(hit_.strike, 0.0, hit_.speed, hit_.mallet);
         applyPickup();
         gridPending_ = false;
+    }
+
+    // Put the marble where Marble Position and Angle say, or take it away.
+    void applyMarble() {
+        if (values_[kMarbleMass] <= 0.0) {
+            scene_->removeMarble();
+            return;
+        }
+        constexpr double deg = 3.141592653589793 / 180.0;
+        MarbleParams m;
+        m.mass = values_[kMarbleMass] * 1e-3;
+        const double r = values_[kMarblePos], a = values_[kMarbleAngle] * deg;
+        scene_->setMarble(r * std::cos(a), r * std::sin(a), m);
     }
 
     // The air under the head, from Size, Shell Depth and Port Size. Keeps the

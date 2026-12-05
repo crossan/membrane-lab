@@ -44,6 +44,9 @@ downloads.
 | Shell Depth | 0 (open) – 100 cm | open | at once |
 | Port Size | 0 (sealed) – 10 cm radius | sealed | at once |
 | Port Mic | 0–100% | 0% | at once |
+| Marble Mass | 0 (none) – 50 g | none | at once |
+| Marble Position | 0–92% of the radius | 50% | at once (moves it there) |
+| Marble Angle | 0–360° from the strike line | 180° | at once (moves it there) |
 
 "At once" applies even while the head rings, so Size and Tension bend the
 pitch of a ringing drum, as pressing on a real head does. When the grid can
@@ -102,6 +105,16 @@ both channels (its volume velocity over the head's area, so on the same scale
 as the head); at 100% it adds about 8 dB at the boom. The cavity costs about
 0.3 of a point per point without Stretch (nothing extra with it), which the
 Grid Budget counts.
+
+**Marble.** A ball resting on the head. Gravity holds it down; when the head
+moves faster than gravity can follow, it throws the marble, which lands again:
+a rattle, like a snare or a sitar's buzz but irregular. A full-velocity hit
+with the defaults throws a 5 g marble off about 50 times in the first second.
+The slope of the head under it pushes it sideways, so it rolls downhill
+(slowly: the head's own slopes are small) and bounces off the rim. Moving
+Position or Angle picks it up and puts it there; otherwise it stays where it
+has rolled, between notes too. A heavier marble presses harder and rattles
+less often.
 
 **Stretch** makes the tension rise as the head bulges, so a hard hit starts
 sharp and glides down as it decays, and a soft hit hardly bends. The knob is

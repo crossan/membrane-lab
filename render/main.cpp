@@ -37,6 +37,8 @@ void usage() {
         "  --stretch-limit L  the most stretch can add to c^2, as a fraction (default 1: pitch up to x1.41)\n"
         "  --shell D          seal air under the head in a shell D metres deep (default 0 = open)\n"
         "  --port R           a port of radius R metres in the shell (default 0 = sealed)\n"
+        "  --marble X Y       a marble resting on the head at X Y, units of radius\n"
+        "  --marble-mass KG   its mass (default 0.005)\n"
         "  --pickup X Y       pickup position, units of radius (default 0.3 0.2)\n"
         "  --seconds S        length (default 3)\n"
         "  --rate HZ          sample rate (default 48000)\n"
@@ -53,6 +55,9 @@ int main(int argc, char** argv) {
     double malletSpeed = 0.0; // 0 = velocity bump
     membrane::MalletParams mallet;
     double shell = 0.0, port = 0.0;
+    bool marble = false;
+    double marbleX = 0.0, marbleY = 0.0;
+    membrane::MarbleParams ball;
 
     for (int a = 1; a < argc; ++a) {
         auto arg = [&](int ahead = 1) -> const char* {
@@ -75,6 +80,8 @@ int main(int argc, char** argv) {
         else if (k == "--stiffness") { p.bendingStiffness = std::atof(arg()); a += 1; }
         else if (k == "--stretch") { p.stretchModulus = std::atof(arg()) * membrane::kMylarStretchModulus; a += 1; }
         else if (k == "--stretch-limit") { p.stretchLimit = std::atof(arg()); a += 1; }
+        else if (k == "--marble") { marble = true; marbleX = std::atof(arg(1)); marbleY = std::atof(arg(2)); a += 2; }
+        else if (k == "--marble-mass") { ball.mass = std::atof(arg()); a += 1; }
         else if (k == "--shell") { shell = std::atof(arg()); a += 1; }
         else if (k == "--port") { port = std::atof(arg()); a += 1; }
         else if (k == "--density") { p.density = std::atof(arg()); a += 1; }
@@ -93,6 +100,7 @@ int main(int argc, char** argv) {
         c.portRadius = port;
         drum.setCavity(c);
     }
+    if (marble) drum.setMarble(marbleX, marbleY, ball);
     if (malletSpeed > 0.0) {
         if (width > 0.0) mallet.width = width;
         drum.hitMallet(sx, sy, malletSpeed, mallet);

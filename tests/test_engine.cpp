@@ -608,6 +608,56 @@ void cavitySurvivesSweeps() {
     check(finite && peak < 2.0, "cavity and port through sweeps of Size, Tension, depth (peak)", peak);
 }
 
+// The marble: where the parameters put it, rattling on a hard hit (and
+// changing the sound), keeping its place through a new grid, and not
+// keeping the drum awake.
+void marbleInTheDrum() {
+    DrumEngine e;
+    e.activate(48000.0);
+    e.setParam(membrane::kMarbleMass, 5.0);
+    e.setParam(membrane::kMarblePos, 0.7);
+    e.setParam(membrane::kMarbleAngle, 90.0);
+    const auto& m = e.scene()->marble();
+    check(m.on() && std::fabs(m.x()) < 1e-12 && std::fabs(m.y() - 0.7) < 1e-12, "the marble sits where Position and Angle say",
+          m.y());
+
+    e.noteOn(1.0);
+    std::vector<float> l(8), r(8);
+    int leaves = 0;
+    bool was = true;
+    std::vector<float> with;
+    for (int b = 0; b < 48000 / 8; ++b) {
+        e.render(l.data(), r.data(), 8);
+        with.insert(with.end(), l.begin(), l.end());
+        const bool touching = m.inContact();
+        if (was && !touching) ++leaves;
+        was = touching;
+    }
+    DrumEngine plain;
+    plain.activate(48000.0);
+    plain.noteOn(1.0);
+    const auto without = renderSeconds(plain, 1.0);
+    double diff = 0.0, peak = 0.0;
+    for (std::size_t i = 0; i < without.size(); ++i) {
+        diff = std::max(diff, double(std::fabs(with[i] - without[i])));
+        peak = std::max(peak, double(std::fabs(with[i])));
+    }
+    std::printf("      the marble left the head %d times in 1 s; it changes the output by up to %.1f dB of peak\n", leaves,
+                20 * std::log10(diff / peak));
+    check(leaves > 3, "a full-velocity hit makes a 5 g marble rattle (times it leaves)", leaves);
+    check(peak < 1.0, "with the marble, the output stays below full scale", peak);
+
+    const double x = m.x(), y = m.y();
+    const auto* head = e.membrane();
+    e.setParam(membrane::kSize, 22.0);
+    check(e.membrane() != head && e.scene()->marble().x() == x && e.scene()->marble().y() == y,
+          "a new grid keeps the marble where it was", e.scene()->marble().y());
+
+    int blocks = 0;
+    while (!e.asleep() && blocks < 48000 * 20 / 8) { e.render(l.data(), r.data(), 8); ++blocks; }
+    check(e.asleep(), "with a marble on it, the drum still falls asleep (s)", blocks * 8 / 48000.0);
+}
+
 int main() {
     defaultHitLevel();
     audioThreadDoesNotAllocate();
@@ -624,6 +674,7 @@ int main() {
     shellDepthRaisesThePitch();
     portMicAddsTheBoom();
     cavitySurvivesSweeps();
+    marbleInTheDrum();
     fallsAsleepAfterDecay();
     anySampleRate();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);
