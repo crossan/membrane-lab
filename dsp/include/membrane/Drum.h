@@ -206,9 +206,92 @@ struct HertzContact {
 // rest come from shared patches and shared air.
 template <typename T>
 struct Contact {
-    HertzContact* felt;
+    HertzContact* felt; // or, for a bow, null and:
     const typename CircularMembrane<T>::Patch* patch;
     double free, compliance;
+    const struct Friction* friction = nullptr;
+};
+
+// Rosin-like friction between a bow and the head, with true sticking: the
+// friction coefficient is mu_s at rest and falls towards mu_d as the bow
+// slides faster, mu(w) = mu_d + (mu_s - mu_d) / (1 + |w| / v0). While the
+// head's pull is less than mu_s times the bow's force, the point under the
+// bow moves with the bow (sticks); past that it slips back, until grabbed
+// again: stick-slip, as on a violin string (Friedlander, McIntyre and
+// Woodhouse).
+//
+// The bow moves along u, as if a rosined string were pulled through the head
+// (a friction drum such as the lion's roar, or the cuica's stick). The friction
+// acts on a rod of mass m fixed to the head under the bow (the cuica's stick,
+// the lion's roar's knot and string): the rod moves with the head's average
+// there, z = u. Its mass keeps the grid's finest ripples from chattering
+// against the grip. m = 0 is bare friction on the head.
+//
+// In the joint solve the bow's "compression" is -u at n+1 under the patch, so
+// it fits the same equations as the Hertz contacts, with no body of its own.
+struct Friction {
+    double staticFriction = 0.8;  // mu_s
+    double dynamicFriction = 0.3; // mu_d
+    double stribeck = 0.2;        // v0, m/s: how fast the grip falls off with sliding speed
+
+    // Set by Bow::begin for this step.
+    double k = 0, normal = 0, bowVelocity = 0;
+    double uBefore = 0;          // u[n-1] under the bow (= the rod's z[n-1])
+    double rodFree = 0;          // the rod's z[n+1] with no force on it: 2 z[n] - z[n-1]
+    double rodCompliance = 0;    // k^2 / m: how far a newton moves the rod in a step (0: no rod)
+    bool slipping = false;       // last step's state, which picks the branch where two exist
+
+    double mu(double x) const { // x = |sliding speed|
+        return dynamicFriction + (staticFriction - dynamicFriction) / (1.0 + x / stribeck);
+    }
+
+    // The force on the head (N, along u) for this step, given the compression
+    // it would have with no force (`free` = -u[n+1] there) and how much a force
+    // on the head moves it; and that compression.
+    double forceFor(double free, double compliance, double& etaNext) const {
+        const double headFree = -free;
+        // Rod and head move together: under friction F, u[n+1] = start + reach F.
+        double start = headFree, reach = compliance;
+        if (rodCompliance > 0.0) {
+            const double sum = compliance + rodCompliance;
+            start = (compliance * rodFree + rodCompliance * headFree) / sum;
+            reach = compliance * rodCompliance / sum;
+        }
+        double friction = 0.0;
+        if (normal > 0.0) {
+            // w, the sliding speed (rod minus bow), is a + reach F / 2k, and F = -normal m(w).
+            const double a = (start - uBefore) / (2.0 * k) - bowVelocity;
+            const double beta = reach * normal / (2.0 * k); // w = a - beta m(w)
+            const double size = std::fabs(a), side = a < 0.0 ? -1.0 : 1.0;
+            // Slipping on a's side: x + beta mu(x) = |a| for x = |w| > 0. h(x) = x + beta mu(x)
+            // is convex (mu falls ever more slowly), lowest at x0.
+            const double fall = beta * (staticFriction - dynamicFriction) / stribeck;
+            const double x0 = fall > 1.0 ? stribeck * (std::sqrt(fall) - 1.0) : 0.0;
+            const auto h = [&](double x) { return x + beta * mu(x); };
+            const bool canStick = size <= beta * staticFriction;
+            const bool canSlip = h(x0) < size;
+            if (canSlip && (!canStick || slipping)) {
+                // The larger root, in [x0, |a|] where h rises: Newton with bisection.
+                double lo = x0, hi = size, x = 0.5 * (lo + hi);
+                for (int it = 0; it < 100; ++it) {
+                    const double g = h(x) - size;
+                    if (g > 0.0) hi = x; else lo = x;
+                    if (hi - lo <= 1e-15 * std::max(1.0, hi) || g == 0.0) break;
+                    const double q = 1.0 + x / stribeck;
+                    const double slope = 1.0 - beta * (staticFriction - dynamicFriction) / (stribeck * q * q);
+                    double next = slope > 0.0 ? x - g / slope : 0.5 * (lo + hi);
+                    if (!(next > lo && next < hi)) next = 0.5 * (lo + hi);
+                    x = next;
+                }
+                friction = -normal * side * mu(x); // against the sliding
+            } else {
+                friction = -a / beta * normal; // stuck: w = 0, |friction| <= mu_s normal
+            }
+        }
+        const double next = start + reach * friction;
+        etaNext = -next;
+        return rodCompliance > 0.0 ? (next - headFree) / compliance : friction; // on the head
+    }
 };
 
 // A felt mallet: a PointMass joined to a patch of the membrane by a
@@ -603,6 +686,119 @@ private:
     bool on_ = false;
 };
 
+// A bow (or a rosined string pulled through the head) at a point, for
+// Drum::setBow; see Friction. It has no mass: whoever plays it sets, each
+// step, how hard it presses (the normal force) and how fast it moves along u
+// (Drum::bow). What it rubs, the rod, is part of the head while the bow is on.
+struct BowParams {
+    double rodMass = 0.005;       // kg, fixed to the head under the bow; 0 = bare head
+    double width = 0.01;          // m, the bow's patch on the head
+    double staticFriction = 0.8;  // rosin's grip at rest...
+    double dynamicFriction = 0.3; // ...and sliding fast
+    double stribeck = 0.2;        // m/s: how fast the grip falls off with sliding speed
+};
+
+template <typename T>
+class Bow {
+public:
+    using Patch = typename CircularMembrane<T>::Patch;
+    using When = typename CircularMembrane<T>::When;
+
+    void reserve(std::size_t points) { patch_.reserve(points); }
+
+    void place(CircularMembrane<T>& head, double x, double y, const BowParams& b) {
+        setParams(b);
+        x_ = x;
+        y_ = y;
+        on_ = true;
+        friction_.slipping = false;
+        work_ = 0.0;
+        attach(head); // the rod starts moving with the head there
+    }
+    void setParams(const BowParams& b) {
+        if (!(b.rodMass >= 0) || !(b.width > 0) || !(b.staticFriction >= b.dynamicFriction) || !(b.dynamicFriction >= 0) ||
+            !(b.stribeck > 0))
+            throw std::invalid_argument("invalid bow parameters");
+        params_ = b;
+        friction_.staticFriction = b.staticFriction;
+        friction_.dynamicFriction = b.dynamicFriction;
+        friction_.stribeck = b.stribeck;
+    }
+    void remove() {
+        on_ = false;
+        patch_.clear();
+    }
+    bool on() const { return on_; }
+
+    // Onto another grid (or the same one retuned): the rod moves with the head there.
+    void attach(CircularMembrane<T>& head) {
+        if (!on_) return;
+        k_ = head.timeStep();
+        head.makePatch(x_, y_, params_.width, patch_);
+        z_ = head.average(patch_, When::Now);
+        zPrev_ = head.average(patch_, When::Before);
+    }
+    // The head is at rest (Drum::reset), and so is the rod.
+    void settle() {
+        friction_.slipping = false;
+        work_ = 0.0;
+        z_ = zPrev_ = 0.0;
+    }
+
+    // See Mallet::begin. `force` presses the bow on (N, >= 0); `velocity` is
+    // its speed along u (m/s).
+    Contact<T> begin(CircularMembrane<T>& head, double force, double velocity) {
+        friction_.k = k_;
+        friction_.normal = std::max(0.0, force);
+        friction_.bowVelocity = velocity;
+        friction_.uBefore = zPrev_;
+        friction_.rodFree = 2.0 * z_ - zPrev_;
+        friction_.rodCompliance = params_.rodMass > 0.0 ? k_ * k_ / params_.rodMass : 0.0;
+        Contact<T> c{nullptr, &patch_, -head.average(patch_, When::Next), head.forceToDisplacement() * head.patchW2(patch_)};
+        c.friction = &friction_;
+        return c;
+    }
+
+    void finish(CircularMembrane<T>& head, double force, double etaNext) {
+        head.push(patch_, force, head.forceToDisplacement());
+        const double next = -etaNext;
+        // The friction, from the rod's own equation: m (z+ - 2z + z-) / k^2 = friction - force.
+        const double friction =
+            params_.rodMass > 0.0 ? params_.rodMass * (next - 2.0 * z_ + zPrev_) / (k_ * k_) + force : force;
+        const double v = (next - zPrev_) / (2.0 * k_);
+        const double w = v - friction_.bowVelocity;
+        // Stuck steps solve w = 0; rounding leaves it tiny against the bow's speed.
+        const bool stuck = std::fabs(w) <= 1e-9 * (1.0 + std::fabs(friction_.bowVelocity));
+        friction_.slipping = friction_.normal > 0.0 && !stuck;
+        slipVelocity_ = friction_.slipping ? w : 0.0;
+        work_ = k_ * friction * v; // J: what the bow did to head and rod this step
+        zPrev_ = z_;
+        z_ = next;
+    }
+
+    // The rod's kinetic energy, on the membrane's energy() time grid.
+    double energy() const {
+        if (!on_ || params_.rodMass <= 0.0) return 0.0;
+        const double v = (z_ - zPrev_) / k_;
+        return 0.5 * params_.rodMass * v * v;
+    }
+
+    double work() const { return work_; }                 // J, by the bow, last step
+    double slipVelocity() const { return slipVelocity_; } // m/s, rod minus bow; 0 while stuck
+    bool sticking() const { return on_ && friction_.normal > 0.0 && !friction_.slipping; }
+    double x() const { return x_; }
+    double y() const { return y_; }
+    const BowParams& params() const { return params_; }
+    const Patch& patch() const { return patch_; }
+
+private:
+    Patch patch_;
+    Friction friction_;
+    BowParams params_;
+    double x_ = 0, y_ = 0, k_ = 0, work_ = 0, slipVelocity_ = 0, z_ = 0, zPrev_ = 0;
+    bool on_ = false;
+};
+
 // The air under the head, for Drum::setCavity.
 struct CavityParams {
     double volume = 0;          // m^3; 0 = no cavity (an open drum)
@@ -737,6 +933,7 @@ public:
         mallet_.reserve(maxSide * maxSide);
         marble_.reserve(maxSide * maxSide);
         actuator_.reserve(maxSide * maxSide);
+        bow_.reserve(maxSide * maxSide);
     }
 
     // Attach to another membrane, such as one with a new grid that has taken
@@ -748,6 +945,7 @@ public:
         cavity_.attach(head);
         marble_.attach(head);
         actuator_.attach(head);
+        bow_.attach(head);
     }
 
     // Air under the head (volume 0: none). Applies at once, to a ringing head too.
@@ -763,6 +961,7 @@ public:
         cavity_.attach(*head_);
         marble_.attach(*head_);
         actuator_.attach(*head_);
+        bow_.attach(*head_);
     }
 
     // A voice-coil actuator mounted over x, y (units of the radius), or moved there.
@@ -770,6 +969,18 @@ public:
     // New actuator settings without moving it.
     void setActuatorParams(const ActuatorParams& a) { actuator_.setParams(a); }
     void removeActuator() { actuator_.remove(); }
+
+    // A bow at x, y (units of the radius), or moved there; see Bow.
+    void setBow(double x, double y, const BowParams& b = BowParams{}) { bow_.place(*head_, x, y, b); }
+    void setBowParams(const BowParams& b) { bow_.setParams(b); }
+    void removeBow() { bow_.remove(); }
+    const Bow<T>& bowing() const { return bow_; }
+    // How hard the bow presses (N) and how fast it moves along u (m/s), for the
+    // next step(). Force 0 lifts it off.
+    void bow(double force, double velocity) {
+        bowForce_ = force;
+        bowVelocity_ = velocity;
+    }
     const Actuator<T>& actuator() const { return actuator_; }
     // The coil's force for the next step(), N (positive pushes into the head).
     void drive(double force) { drive_ = force; }
@@ -795,15 +1006,17 @@ public:
         const bool air = cavity_.on();
         if (air) cavity_.prepare(*head_);
         Contact<T> c[kMaxContacts];
-        int n = 0, malletAt = -1, marbleAt = -1, actuatorAt = -1;
+        int n = 0, malletAt = -1, marbleAt = -1, actuatorAt = -1, bowAt = -1;
         if (mallet_.active()) { malletAt = n; c[n++] = mallet_.begin(*head_); }
         if (marble_.on()) { marbleAt = n; c[n++] = marble_.begin(*head_); }
         if (actuator_.on()) { actuatorAt = n; c[n++] = actuator_.begin(*head_, drive_); }
+        if (bow_.on()) { bowAt = n; c[n++] = bow_.begin(*head_, bowForce_, bowVelocity_); }
         double force[kMaxContacts] = {}, next[kMaxContacts] = {};
         if (n > 0) solveContacts(c, n, air, force, next);
         if (malletAt >= 0) mallet_.finish(*head_, force[malletAt], next[malletAt]);
         if (marbleAt >= 0) marble_.finish(*head_, force[marbleAt], next[marbleAt]);
         if (actuatorAt >= 0) actuator_.finish(*head_, force[actuatorAt], next[actuatorAt]);
+        if (bowAt >= 0) bow_.finish(*head_, force[bowAt], next[bowAt]);
         if (air) cavity_.interact(*head_); // the pressure the solve assumed
         return head_->endStep();
     }
@@ -815,12 +1028,13 @@ public:
         cavity_.reset();
         marble_.settle(*head_); // stays where it is, at rest
         actuator_.settle(*head_);
+        bow_.settle();
     }
 
     // Membrane (its energy() is per unit density) plus mallet, in joules.
     double totalEnergy() const {
         return head_->params().density * head_->energy() + mallet_.energy() + cavity_.energy() + marble_.energy() +
-               actuator_.energy();
+               actuator_.energy() + bow_.energy();
     }
     double malletEnergy() const { return mallet_.energy(); }
     bool malletInContact() const { return mallet_.inContact(); }
@@ -854,7 +1068,8 @@ private:
                 double free = c[i].free;
                 for (int j = 0; j < n; ++j)
                     if (j != i) free -= C[i][j] * force[j];
-                const double f = c[i].felt->forceFor(free, C[i][i], next[i]);
+                const double f = c[i].felt ? c[i].felt->forceFor(free, C[i][i], next[i])
+                                           : c[i].friction->forceFor(free, C[i][i], next[i]);
                 change = std::max(change, std::fabs(f - force[i]));
                 size = std::max(size, std::fabs(f));
                 force[i] = f;
@@ -864,12 +1079,13 @@ private:
     }
 
     CircularMembrane<T>* head_;
-    static constexpr int kMaxContacts = 3;
+    static constexpr int kMaxContacts = 4;
     Mallet<T> mallet_;
     Marble<T> marble_;
     Actuator<T> actuator_;
+    Bow<T> bow_;
     AirCavity<T> cavity_;
-    double drive_ = 0;
+    double drive_ = 0, bowForce_ = 0, bowVelocity_ = 0;
 };
 
 } // namespace membrane

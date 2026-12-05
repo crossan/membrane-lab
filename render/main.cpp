@@ -45,6 +45,11 @@ void usage() {
         "  --act-sine HZ      the drive's frequency (default 100)\n"
         "  --act-preload M    how far its spring would push the tip into the head; negative = a gap (default 0.0005)\n"
         "  --act-resonance HZ the coil's resonance on its spring (default 100)\n"
+        "  --bow X Y          a bow (a rosined string through the head) at X Y, units of radius\n"
+        "  --bow-force N      how hard it presses, N (default 2)\n"
+        "  --bow-speed V      how fast it moves, m/s (default 0.2)\n"
+        "  --bow-rod KG       the rod it rubs, fixed to the head (default 0.005; 0 = bare head)\n"
+        "  --bow-time S       bow for S seconds, then lift it (default: throughout)\n"
         "  --pickup X Y       pickup position, units of radius (default 0.3 0.2)\n"
         "  --seconds S        length (default 3)\n"
         "  --rate HZ          sample rate (default 48000)\n"
@@ -67,6 +72,9 @@ int main(int argc, char** argv) {
     bool actuator = false;
     double actX = 0.0, actY = 0.0, actDrive = 0.0, actHz = 100.0;
     membrane::ActuatorParams coil;
+    bool bowing = false;
+    double bowX = 0.0, bowY = 0.0, bowForce = 2.0, bowSpeed = 0.2, bowTime = -1.0;
+    membrane::BowParams bowParams;
 
     for (int a = 1; a < argc; ++a) {
         auto arg = [&](int ahead = 1) -> const char* {
@@ -101,6 +109,11 @@ int main(int argc, char** argv) {
         else if (k == "--act-sine") { actHz = std::atof(arg()); a += 1; }
         else if (k == "--act-preload") { coil.preload = std::atof(arg()); a += 1; }
         else if (k == "--act-resonance") { coil.resonance = std::atof(arg()); a += 1; }
+        else if (k == "--bow") { bowing = true; bowX = std::atof(arg(1)); bowY = std::atof(arg(2)); a += 2; }
+        else if (k == "--bow-force") { bowForce = std::atof(arg()); a += 1; }
+        else if (k == "--bow-speed") { bowSpeed = std::atof(arg()); a += 1; }
+        else if (k == "--bow-rod") { bowParams.rodMass = std::atof(arg()); a += 1; }
+        else if (k == "--bow-time") { bowTime = std::atof(arg()); a += 1; }
         else if (k == "--shell") { shell = std::atof(arg()); a += 1; }
         else if (k == "--port") { port = std::atof(arg()); a += 1; }
         else if (k == "--density") { p.density = std::atof(arg()); a += 1; }
@@ -121,6 +134,7 @@ int main(int argc, char** argv) {
     }
     if (marble) drum.setMarble(marbleX, marbleY, ball);
     if (actuator) drum.setActuator(actX, actY, coil);
+    if (bowing) drum.setBow(bowX, bowY, bowParams);
     if (malletSpeed > 0.0) {
         if (width > 0.0) mallet.width = width;
         drum.hitMallet(sx, sy, malletSpeed, mallet);
@@ -135,6 +149,11 @@ int main(int argc, char** argv) {
     const double w = 2.0 * 3.141592653589793 * actHz / p.sampleRate;
     for (std::size_t n = 0; n < frames; ++n) {
         if (actuator && actDrive > 0.0) drum.drive(actDrive * std::sin(w * double(n)));
+        if (bowing) { // pressed on over 20 ms, lifted at --bow-time
+            const double t = double(n) / p.sampleRate;
+            const double on = bowTime < 0.0 || t < bowTime ? std::min(1.0, t / 0.02) : 0.0;
+            drum.bow(bowForce * on, bowSpeed);
+        }
         audio[n] = drum.step();
     }
     const auto t1 = std::chrono::steady_clock::now();

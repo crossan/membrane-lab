@@ -986,6 +986,146 @@ void actuatorFloatStaysStable() {
     check(finite && peak < 50.0f, "actuator float hard square drive stays bounded (peak m/s)", peak);
 }
 
+// The bow: friction with true sticking. With a lossless head, the head's
+// energy changes each step by exactly the work the bow did on it, alone and
+// with a mallet, a marble, an actuator and the air all solved together.
+void bowEnergyBalances() {
+    for (bool everything : {false, true}) {
+        auto p = smallDrum();
+        p.t60 = 0.0;
+        p.hfDamping = 0.0;
+        Rig<double> rig(p);
+        rig.drum.setBow(0.4, 0.2);
+        if (everything) {
+            membrane::CavityParams c;
+            c.volume = 0.004;
+            rig.drum.setCavity(c);
+            membrane::MarbleParams m;
+            m.settleTime = 0.0;
+            m.rollingLoss = 1e12;
+            rig.drum.setMarble(-0.4, 0.3, m);
+            membrane::ActuatorParams a;
+            a.q = 0.0;
+            a.settleTime = 0.0;
+            rig.drum.setActuator(0.0, -0.5, a);
+            rig.drum.hitMallet(0.3, -0.3, 4.0);
+        }
+        rig.drum.bow(1.0, 0.2);
+        rig.drum.step();
+        double prev = rig.drum.totalEnergy(), worst = 0.0, top = prev, work = 0.0;
+        int slips = 0;
+        bool was = rig.drum.bowing().sticking();
+        for (int n = 0; n < 20000; ++n) {
+            rig.drum.bow(1.0, 0.2);
+            rig.drum.step();
+            const double e = rig.drum.totalEnergy();
+            worst = std::max(worst, std::fabs(e - prev - rig.drum.bowing().work()));
+            work += rig.drum.bowing().work();
+            top = std::max(top, e);
+            prev = e;
+            const bool sticks = rig.drum.bowing().sticking();
+            if (was && !sticks) ++slips;
+            was = sticks;
+        }
+        std::printf("      %s: bow did %.3g J, head peaked at %.3g J, %d slips in %.2f s\n", everything ? "with everything" : "alone",
+                    work, top, slips, 20000 / p.sampleRate);
+        check(worst / top < 1e-12, everything ? "bow energy = its work, with mallet, marble, actuator and air (worst step)"
+                                              : "bow energy = its work, each step (worst step)",
+              worst / top);
+    }
+}
+
+// Bowed steadily, the head settles into stick-slip and keeps sounding. What
+// you hear (its main frequency, and how much of the time the bow grips) is the
+// same at 48 and 96 kHz: the rod keeps it from depending on the grid.
+struct Bowed { double early, late, stuck, peakHz; };
+Bowed bowSteadily(double force, double velocity, double rate) {
+    auto p = smallDrum();
+    p.t60 = 1.0;
+    p.sampleRate = rate;
+    Rig<double> rig(p);
+    rig.drum.setBow(0.0, 0.0);
+    const int total = int(1.5 * rate);
+    std::vector<double> y;
+    int stuck = 0;
+    for (int n = 0; n < total; ++n) {
+        rig.drum.bow(force, velocity);
+        y.push_back(rig.drum.step());
+        if (n >= total / 3) stuck += rig.drum.bowing().sticking();
+    }
+    auto rmsOf = [&](int from, int to) {
+        double s = 0.0;
+        for (int n = from; n < to; ++n) s += y[n] * y[n];
+        return std::sqrt(s / (to - from));
+    };
+    double bestF = 0.0, bestP = 0.0;
+    for (double f = 50.0; f < 5000.0; f *= 1.002) {
+        const double w = 2.0 * 3.141592653589793 * f / rate, c = 2.0 * std::cos(w);
+        double s1 = 0.0, s2 = 0.0;
+        for (int n = total / 3; n < total; ++n) { const double v = y[n] + c * s1 - s2; s2 = s1; s1 = v; }
+        const double power = s1 * s1 + s2 * s2 - c * s1 * s2;
+        if (power > bestP) { bestP = power; bestF = f; }
+    }
+    return {rmsOf(total / 3, 2 * total / 3), rmsOf(2 * total / 3, total), double(stuck) / (total - total / 3), bestF};
+}
+
+void bowSustainsATone() {
+    for (double force : {0.5, 2.0, 8.0}) {
+        const Bowed a = bowSteadily(force, 0.2, 48000.0), b = bowSteadily(force, 0.2, 96000.0);
+        std::printf("      %.1f N at 0.2 m/s: %.0f Hz, stuck %.0f%% of the time (96 kHz: %.0f Hz, %.0f%%); level %.3g then %.3g m/s\n",
+                    force, a.peakHz, 100 * a.stuck, b.peakHz, 100 * b.stuck, a.early, a.late);
+        check(std::fabs(a.late / a.early - 1.0) < 0.1 && a.late > 0.01, "steady bowing keeps the drum sounding", a.late / a.early);
+        check(std::fabs(b.peakHz / a.peakHz - 1.0) < 0.08 && std::fabs(b.stuck - a.stuck) < 0.05,
+              "bowed tone and grip the same at 48 and 96 kHz", b.peakHz / a.peakHz);
+    }
+}
+
+// No force: the bow is lifted and does nothing. Held still and pressed on, it
+// only takes energy out.
+void bowWithoutForceIsSilentAndHeldBowDamps() {
+    auto p = smallDrum();
+    p.t60 = 0.0;
+    p.hfDamping = 0.0;
+    Rig<double> rig(p);
+    rig.drum.setBow(0.3, 0.0);
+    double peak = 0.0;
+    for (int n = 0; n < 2000; ++n) {
+        rig.drum.bow(0.0, 0.5);
+        peak = std::max(peak, std::fabs(rig.drum.step()));
+    }
+    check(peak == 0.0, "a bow with no force makes no sound", peak);
+
+    rig.drum.hitMallet(-0.3, 0.2, 4.0);
+    rig.drum.step();
+    const double e0 = rig.drum.totalEnergy();
+    double prev = e0, worstRise = 0.0;
+    for (int n = 0; n < 20000; ++n) {
+        rig.drum.bow(0.5, 0.0);
+        rig.drum.step();
+        const double e = rig.drum.totalEnergy();
+        worstRise = std::max(worstRise, (e - prev) / e0);
+        prev = e;
+    }
+    check(worstRise <= 1e-12, "a bow held still never adds energy (it grips or slides)", worstRise);
+}
+
+void bowFloatStaysStable() {
+    auto p = smallDrum();
+    p.t60 = 0.0;
+    p.stretchModulus = kMylar;
+    Rig<float> rig(p);
+    rig.drum.setBow(0.5, 0.3);
+    float peak = 0.0f;
+    bool finite = true;
+    for (int n = 0; n < 48000 * 2; ++n) {
+        rig.drum.bow(30.0, (n / 4000) % 2 ? 2.0 : -2.0); // hard, fast, changing direction
+        const float y = rig.drum.step();
+        finite = finite && std::isfinite(y);
+        peak = std::max(peak, std::fabs(y));
+    }
+    check(finite && peak < 50.0f, "bow float hard bowing stays bounded (peak m/s)", peak);
+}
+
 // What the plugin relies on: after reserve(), reconfiguring (to any grid that
 // fits), hitting, changing decay and stepping never touch the heap.
 void realTimePathDoesNotAllocate() {
@@ -1016,6 +1156,8 @@ void realTimePathDoesNotAllocate() {
         drum.setMarble(0.2 * round - 0.3, 0.1);
         drum.setActuator(0.1, -0.4);
         drum.drive(1.0);
+        drum.setBow(-0.2 * round, 0.3);
+        drum.bow(1.0, 0.3);
         drum.hitMallet(0.3, 0.1, 2.0);
         for (int n = 0; n < 2000; ++n) drum.step();
         d.setT60(0.5);
@@ -1186,6 +1328,10 @@ int main() {
     actuatorLossyEnergyNeverIncreases();
     actuatorDrivesTheHead();
     actuatorFloatStaysStable();
+    bowEnergyBalances();
+    bowSustainsATone();
+    bowWithoutForceIsSilentAndHeldBowDamps();
+    bowFloatStaysStable();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);
     return failures ? 1 : 0;
 }
