@@ -1,0 +1,206 @@
+# Membrane: user manual
+
+## What Membrane is
+
+Membrane is a drum that is simulated rather than sampled. It works out,
+thousands of times a second, how a stretched circular head moves when
+something hits it, and you hear that motion. Nothing is recorded: change the
+size, the tension or where it is hit, and the sound follows as a real drum's
+would, including while it is still ringing.
+
+Membrane is a CLAP instrument for Apple Silicon Macs. It has no editor
+window yet: your host shows its controls as a list of parameters, grouped by
+module, each in its physical units (centimetres, metres per second, grams,
+milliseconds).
+
+## One drum per instance
+
+Each instance of Membrane is **one drum with one head**. Every note hits that
+same head, and a note while it is still ringing adds to the ringing rather
+than starting a separate voice, as on a real drum.
+
+For a kit, put several instances in a drum rack, for example one per pad in
+Bitwig's Drum Machine.
+
+## Quick start
+
+1. Put Membrane on an instrument track.
+2. Play a note. With the default settings you hear a 30 cm drum (15 cm
+   radius) struck by a felt mallet. Velocity sets how hard it is hit.
+3. Turn **Size** and **Tension** while it rings and hear the pitch bend, as
+   when you press on a real drum head.
+4. Try **Strike Position**: near the centre sounds deep and round, near the
+   edge thin and ringing.
+
+By default every key plays the same drum, which is what a drum pad wants.
+To play it melodically, turn **Key Tracking** up to 100%.
+
+## How the sound is made
+
+- **The head** is the vibrating membrane. Size, Tension, Decay, HF Damping,
+  Stiffness and Stretch describe it.
+- **The mallet** hits it. Its hardness, mass and speed shape the attack.
+- **Two pickups** listen to the head at two points, one for each channel.
+  That is where the stereo comes from.
+- **Things on and around the head** change how it moves: air sealed in a
+  shell under it, a marble resting on it, and an actuator (a voice coil) you
+  can drive with audio.
+
+## Parameters
+
+Parameters marked **next hit** are read when a note arrives and leave a
+ringing drum alone. All others apply at once, even to a ringing drum.
+
+### Head
+
+| Parameter | Range | Default | What it does |
+| --- | --- | --- | --- |
+| Size | 5–30 cm (radius) | 15 cm | Bigger is lower and fuller. |
+| Tension | 50–300 m/s | 100 m/s | How tight the head is, as the speed waves cross it. Higher is higher in pitch. |
+| Decay | 0.05–10 s | 1.5 s | How long it rings (time to fall by 60 dB). |
+| HF Damping | 0–10 | 1 | How much faster high overtones die than low ones. Higher sounds duller and softer. |
+| Stiffness | 0–2 m²/s | 0 | Bending stiffness. Higher stretches the overtones apart: more metallic and bell-like. |
+| Stretch | 0–100% | 0% | Hard hits raise the tension, so they start sharp and glide down. About 22% is a real Mylar head; 100% is exaggerated. See the Stretch appendix. |
+
+### Mallet
+
+| Parameter | Range | Default | What it does |
+| --- | --- | --- | --- |
+| Strike Position | 0–95% of the radius | 40% | Where it hits, from the centre (0%) towards the rim. **Next hit.** |
+| Mallet Hardness | 10⁶–10¹⁰ | 10⁸ | The felt's stiffness. Harder is brighter and clickier. **Next hit.** |
+| Mallet Mass | 2–50 g | 10 g | Heavier mallets stay on the head longer: rounder, more body. **Next hit.** |
+| Hit Speed | 0.5–10 m/s | 4 m/s | How fast a full-velocity hit arrives. Velocity scales it. **Next hit.** |
+
+A harder or faster hit is not just louder: it is brighter, as on a real
+drum.
+
+### Pickup
+
+| Parameter | Range | Default | What it does |
+| --- | --- | --- | --- |
+| Pickup Position | 0–95% of the radius | 30% | How far from the centre the pickups listen. Near the centre, the low modes dominate; further out, more overtones. |
+| Pickup Angle | 0–180° | 90° | Where round the drum the pair is centred, measured from the line the mallet strikes along. |
+| Pickup Spread | 0–180° | 60° | The angle between the left and right pickups. 0 is mono. |
+
+Pickups placed symmetrically either side of the strike line hear the same
+thing, so an Angle of 0° or 180° gives mono at any spread.
+
+### Pitch
+
+| Parameter | Range | Default | What it does |
+| --- | --- | --- | --- |
+| Key Tracking | 0–100% | 0% | How far each key moves the pitch. 100% is a semitone per key. 0% ignores the key. |
+| Root Key | 0–127 | 60 (C3) | The key that sounds at the pitch Tension sets. |
+| Glide | 0–2000 ms | 0 | How long a ringing head takes to slide to a new note's pitch. **Next note.** |
+| Bend Range | 0–24 semitones | 2 | How far a full MIDI pitch bend moves it. |
+
+A note retunes the whole head, so with Key Tracking on, each new note bends
+the tail of the last one too. MPE per-note pitch works as well. See the
+Pitch appendix.
+
+### Body
+
+| Parameter | Range | Default | What it does |
+| --- | --- | --- | --- |
+| Shell Depth | open, or up to 100 cm | open | Seals air in a shell under the head. Shallower shells raise the fundamental more, as in a kettledrum. |
+| Port Size | sealed, or up to 10 cm (radius) | sealed | A hole in the shell. The air in it gives a low "boom", as in a ported kick drum. |
+| Port Mic | 0–100% | 0% | Mixes in the sound coming out of the port. |
+
+See the Body appendix.
+
+### Marble
+
+| Parameter | Range | Default | What it does |
+| --- | --- | --- | --- |
+| Marble Mass | none, or up to 50 g | none | Puts a ball on the head. It bounces and rattles when the drum is hit. |
+| Marble Position | 0–92% of the radius | 50% | Where it sits, from the centre. |
+| Marble Angle | 0–360° | 180° | Where round the drum it sits. |
+| Tilt | 0–45° | 0° | Tilts the drum so the marble rolls downhill. Only the marble feels it. |
+| Tilt Direction | 0–360° | 0° | Which way is downhill. |
+
+See the Marble appendix.
+
+### Actuator
+
+| Parameter | Range | Default | What it does |
+| --- | --- | --- | --- |
+| Actuator Drive | none, or up to 50 N | none | Mounts a voice coil on the head and sets how hard a full-scale sidechain signal pushes it. |
+| Actuator Position | 0–92% of the radius | 60% | Where it sits, from the centre. |
+| Actuator Angle | 0–360° | 90° | Where round the drum it sits. |
+| Actuator Preload | −5 to 5 mm | 0.5 mm | Positive presses it on to the head; negative leaves a gap. |
+| Actuator Resonance | 20–1000 Hz | 100 Hz | The coil's own resonance on its spring. |
+
+The actuator plays whatever arrives at Membrane's **sidechain input**: no
+note needed. In Bitwig, choose the source with the sidechain selector in the
+device's header. See the Actuator appendix.
+
+### Output and Quality
+
+| Parameter | Range | Default | What it does |
+| --- | --- | --- | --- |
+| Output Gain | −36 to +24 dB | 0 dB | Level. A full-velocity default hit peaks near −7 dBFS. |
+| Grid Budget | 2k–60k points | 20k | A CPU limit. See below. |
+
+## CPU and Grid Budget
+
+The simulation divides the head into a grid of points and computes each one
+every sample, so CPU depends on how many points there are. Big, slack drums
+need the most. **Grid Budget** caps the number of points, so it caps the CPU
+use too:
+
+- At the default of 20k, the largest, slackest drum uses about a quarter of
+  one performance core on an M5 Ultra. The default drum uses about a tenth.
+  Older Macs will need more.
+- When a drum would need more points than the budget allows, it uses a
+  coarser grid instead. That costs some of the highest overtones but keeps
+  playing.
+- Stiffness and Stretch each roughly double the cost of each point. The
+  budget takes that into account and uses fewer points.
+- Lower the budget if you run many instances; raise it for the most
+  detailed sound from big drums.
+
+Membrane stops computing once a drum has been silent for a quarter of a
+second, so idle instances cost almost nothing.
+
+## Good to know
+
+- **Settings apply while it rings.** Turning Size, Tension and most other
+  controls changes a ringing drum immediately. Some changes make the
+  simulation rebuild its grid; this happens at the exact sample and is
+  inaudible in normal use.
+- **The same settings always sound the same**, whatever you did before.
+- **Choke** (a note choke from the host) silences the drum at once.
+- **Very low or very high notes have limits.** Key Tracking can move the
+  tension only so far: within two octaves of the Tension range. Very high
+  pitches on a small drum get thin.
+- **Pitches are a fraction of a percent off equal temperament**, because the
+  round head has to be drawn on a square grid.
+
+## Things to try
+
+- **Kettledrum:** Size 30 cm, Tension 150 m/s, Decay 4 s, Shell Depth 40 cm,
+  Strike Position 70%. The shell lifts the fundamental into a clearer pitch.
+- **Ported kick:** Size 20 cm, Tension 60 m/s, Decay 0.6 s, Shell Depth
+  35 cm, Port Size 5 cm, Port Mic 50%, Strike Position 0%, Mallet Mass 40 g,
+  Hit Speed 6 m/s.
+- **Boing:** Tension 60 m/s, Stretch 100%, Strike Position 0%, Mallet Mass
+  30 g, Hit Speed 10 m/s. Hard hits leap up in pitch and glide down.
+- **Gong-like:** Stiffness 1–2 m²/s, HF Damping 0, Decay 8 s.
+- **Rattle:** Marble Mass 5 g, then hit hard. Tilt it 20° and it rolls to
+  the rim and rattles there.
+- **Drum as a speaker:** Actuator Drive 10 N, Preload 2 mm, then send a bass
+  line or a voice into the sidechain.
+- **Buzz:** Actuator Preload 0.1 mm, Drive 20 N, a low sine or bass into the
+  sidechain: the coil slaps the head.
+- **Physical gate:** Actuator Preload −2 mm, Drive 20 N, drums into the
+  sidechain. Only the loud hits reach the head.
+
+## Appendices
+
+These explain the more unusual parts in more depth:
+
+- [Stretch](appendix-stretch.md)
+- [Pitch, glide and bend](appendix-pitch.md)
+- [The body (shell, port and port mic)](appendix-body.md)
+- [The marble and tilt](appendix-marble.md)
+- [The actuator](appendix-actuator.md)
