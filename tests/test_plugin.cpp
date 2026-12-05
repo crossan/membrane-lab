@@ -177,10 +177,15 @@ int main() {
     clap_audio_port_info api{};
     check(audio && audio->count(plugin, false) == 1 && audio->get(plugin, 0, false, &api) && api.channel_count == 2,
           "one stereo audio output", api.channel_count);
+    clap_audio_port_info side{};
+    check(audio->count(plugin, true) == 1 && audio->get(plugin, 0, true, &side) && side.channel_count == 2 &&
+              !(side.flags & CLAP_AUDIO_PORT_IS_MAIN) && side.id != api.id,
+          "one stereo sidechain input, not main", side.channel_count);
 
     const uint32_t nParams = params->count(plugin);
     bool infoOk = true, textOk = true;
-    clap_id decayId = CLAP_INVALID_ID, sizeId = CLAP_INVALID_ID, trackId = CLAP_INVALID_ID, bendRangeId = CLAP_INVALID_ID;
+    clap_id decayId = CLAP_INVALID_ID, sizeId = CLAP_INVALID_ID, trackId = CLAP_INVALID_ID, bendRangeId = CLAP_INVALID_ID,
+            driveId = CLAP_INVALID_ID;
     for (uint32_t i = 0; i < nParams; ++i) {
         clap_param_info info{};
         double v = 0, back = 0;
@@ -197,8 +202,9 @@ int main() {
         if (std::strcmp(info.name, "Size") == 0) sizeId = info.id;
         if (std::strcmp(info.name, "Key Tracking") == 0) trackId = info.id;
         if (std::strcmp(info.name, "Bend Range") == 0) bendRangeId = info.id;
+        if (std::strcmp(info.name, "Actuator Drive") == 0) driveId = info.id;
     }
-    check(nParams == 27 && infoOk, "27 parameters, info, defaults, text round trip", nParams);
+    check(nParams == 32 && infoOk, "32 parameters, info, defaults, text round trip", nParams);
 
     // Process: silence, then a hit placed at frame 100 of a block.
     check(plugin->activate(plugin, 48000.0, 1, 512) && plugin->start_processing(plugin), "activate and start processing", 1);
@@ -337,6 +343,44 @@ int main() {
     const auto bent = play(100.0, {&bendUp.header, &c60.header});
     check(bent != root && bent.size() == octave.size(), "MIDI pitch bend reaches the head", 1);
     check(play(100.0, {&c60.header, &tuneUp.header}) == octave, "CLAP tuning expression +12 = an octave up", 1);
+
+    // The sidechain: with no actuator it does nothing; with Actuator Drive up,
+    // a sine on it wakes the drum and plays the head, with no note at all.
+    auto drivePlays = [&](double drive) {
+        const clap_plugin* p = create();
+        const auto* pp = static_cast<const clap_plugin_params*>(p->get_extension(p, CLAP_EXT_PARAMS));
+        EventList setup;
+        const auto d = paramEvent(0, driveId, drive);
+        setup.events = {&d.header};
+        pp->flush(p, &setup.in, &noOutput);
+        double peak = 0.0;
+        bool awake = false;
+        if (p->activate(p, 48000.0, 1, 512) && p->start_processing(p)) {
+            Runner r(p, 512);
+            std::vector<float> sl(512), sr(512);
+            const float* sc[2] = {sl.data(), sr.data()};
+            clap_audio_buffer in{};
+            in.data32 = const_cast<float**>(sc);
+            in.channel_count = 2;
+            r.proc.audio_inputs = &in;
+            r.proc.audio_inputs_count = 1;
+            EventList quiet;
+            r.run(quiet); // a silent sidechain first: it sleeps
+            for (int b = 0; b < 8; ++b) {
+                for (int n = 0; n < 512; ++n)
+                    sl[n] = sr[n] = 0.5f * static_cast<float>(std::sin(2.0 * 3.141592653589793 * 150.0 * (b * 512 + n) / 48000.0));
+                awake = r.run(quiet) == CLAP_PROCESS_CONTINUE && r.out.constant_mask == 0;
+                for (float y : r.left) peak = std::max(peak, double(std::fabs(y)));
+            }
+            p->stop_processing(p);
+            p->deactivate(p);
+        }
+        p->destroy(p);
+        return std::make_pair(peak, awake);
+    };
+    const auto undriven = drivePlays(0.0), driven = drivePlays(10.0);
+    check(undriven.first == 0.0 && driven.first > 1e-3 && driven.second && std::isfinite(driven.first),
+          "the sidechain plays the head through the actuator, and only with one", driven.first);
 
     plugin->destroy(plugin);
     entry->deinit();

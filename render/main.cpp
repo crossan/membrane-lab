@@ -40,6 +40,11 @@ void usage() {
         "  --marble X Y       a marble resting on the head at X Y, units of radius\n"
         "  --marble-mass KG   its mass (default 0.005)\n"
         "  --tilt DEG DIR     tilt the drum DEG degrees, downhill towards DIR degrees (the marble rolls)\n"
+        "  --actuator X Y     a voice coil on a spring against the head at X Y, units of radius\n"
+        "  --act-drive N      drive it with a sine of N newtons peak (default 0: it only presses)\n"
+        "  --act-sine HZ      the drive's frequency (default 100)\n"
+        "  --act-preload M    how far its spring would push the tip into the head; negative = a gap (default 0.0005)\n"
+        "  --act-resonance HZ the coil's resonance on its spring (default 100)\n"
         "  --pickup X Y       pickup position, units of radius (default 0.3 0.2)\n"
         "  --seconds S        length (default 3)\n"
         "  --rate HZ          sample rate (default 48000)\n"
@@ -59,6 +64,9 @@ int main(int argc, char** argv) {
     bool marble = false;
     double marbleX = 0.0, marbleY = 0.0;
     membrane::MarbleParams ball;
+    bool actuator = false;
+    double actX = 0.0, actY = 0.0, actDrive = 0.0, actHz = 100.0;
+    membrane::ActuatorParams coil;
 
     for (int a = 1; a < argc; ++a) {
         auto arg = [&](int ahead = 1) -> const char* {
@@ -88,6 +96,11 @@ int main(int argc, char** argv) {
             ball.tiltDirection = std::atof(arg(2)) * 3.141592653589793 / 180.0;
             a += 2;
         }
+        else if (k == "--actuator") { actuator = true; actX = std::atof(arg(1)); actY = std::atof(arg(2)); a += 2; }
+        else if (k == "--act-drive") { actDrive = std::atof(arg()); a += 1; }
+        else if (k == "--act-sine") { actHz = std::atof(arg()); a += 1; }
+        else if (k == "--act-preload") { coil.preload = std::atof(arg()); a += 1; }
+        else if (k == "--act-resonance") { coil.resonance = std::atof(arg()); a += 1; }
         else if (k == "--shell") { shell = std::atof(arg()); a += 1; }
         else if (k == "--port") { port = std::atof(arg()); a += 1; }
         else if (k == "--density") { p.density = std::atof(arg()); a += 1; }
@@ -107,6 +120,7 @@ int main(int argc, char** argv) {
         drum.setCavity(c);
     }
     if (marble) drum.setMarble(marbleX, marbleY, ball);
+    if (actuator) drum.setActuator(actX, actY, coil);
     if (malletSpeed > 0.0) {
         if (width > 0.0) mallet.width = width;
         drum.hitMallet(sx, sy, malletSpeed, mallet);
@@ -118,7 +132,11 @@ int main(int argc, char** argv) {
     std::vector<float> audio(frames);
 
     const auto t0 = std::chrono::steady_clock::now();
-    for (std::size_t n = 0; n < frames; ++n) audio[n] = drum.step();
+    const double w = 2.0 * 3.141592653589793 * actHz / p.sampleRate;
+    for (std::size_t n = 0; n < frames; ++n) {
+        if (actuator && actDrive > 0.0) drum.drive(actDrive * std::sin(w * double(n)));
+        audio[n] = drum.step();
+    }
     const auto t1 = std::chrono::steady_clock::now();
     const double elapsed = std::chrono::duration<double>(t1 - t0).count();
 

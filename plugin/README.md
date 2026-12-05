@@ -49,6 +49,11 @@ downloads.
 | Marble Angle | 0–360° from the strike line | 180° | at once (moves it there) |
 | Tilt | 0–45° from flat | 0° | at once |
 | Tilt Direction | 0–360° from the strike line (downhill) | 0° | at once |
+| Actuator Drive | 0 (none) – 50 N at a full-scale sidechain | none | at once |
+| Actuator Position | 0–92% of the radius | 60% | at once (moves it there) |
+| Actuator Angle | 0–360° from the strike line | 90° | at once (moves it there) |
+| Actuator Preload | −5 (a gap) to 5 mm (pressed on) | 0.5 mm | at once, smoothly |
+| Actuator Resonance | 20–1000 Hz | 100 Hz | at once |
 
 "At once" applies even while the head rings, so Size and Tension bend the
 pitch of a ringing drum, as pressing on a real head does. When the grid can
@@ -122,6 +127,20 @@ the marble rolls that way (at 20°, most of the way to the rim in a second),
 comes to rest against the rim, and rattles there, where the head moves
 least. Changing the tilt leaves the marble where it is.
 
+**Actuator.** A voice coil on a spring, mounted over the head and driven by
+the sidechain input (left and right summed). Actuator Drive is the coil's
+force at a full-scale signal; 0 removes it. Preload is how far the spring
+would push the tip past the head's surface. Pressed on firmly, the actuator
+drives the head with whatever plays into the sidechain, and the head's
+resonances colour it. Pressed on lightly and driven hard, it is thrown off
+the head and slaps back, once a cycle or chaotically. With a gap (negative
+Preload), only loud peaks reach the head. Resonance is the coil's own
+resonance on its spring: below it the coil follows the signal's force; above
+it, its mass holds it back. With 10 N of drive, a half-scale 150 Hz sine
+plays the default head at about −20 dBFS. Sound on the sidechain wakes the
+drum, so no note is needed. In Bitwig, pick the sidechain source in the
+device's sidechain selector.
+
 **Stretch** makes the tension rise as the head bulges, so a hard hit starts
 sharp and glides down as it decays, and a soft hit hardly bends. The knob is
 cubic: 21.5% is a real Mylar head, where only a slack head hit hard bends
@@ -156,6 +175,7 @@ one performance core:
   membrane and mallet, grid budget, sleep. Tested by `tests/test_engine.cpp`.
 - `src/MembranePlugin.*`: the CLAP layer, built on clap-helpers. It has one
   note input (CLAP and MIDI notes, MIDI pitch bend, CLAP tuning expressions), one stereo output from two pickups on the head,
+  one stereo sidechain input (not main) that drives the actuator,
   zero latency, and saved state as (id, value) pairs so parameters can be
   added later. Events are applied at their exact sample. Note choke silences
   the head.
@@ -163,15 +183,16 @@ one performance core:
   activation, for both membranes, so nothing on the audio thread allocates,
   even while Size and Tension are swept (tested). Denormals are
   flushed to zero during `process()`. Once the head falls below −120 dBFS for
-  a quarter of a second, the plugin stops computing and returns
-  `CLAP_PROCESS_SLEEP` until the next note.
+  a quarter of a second (and the sidechain is silent), the plugin stops
+  computing and returns `CLAP_PROCESS_SLEEP` until the next note or sound on
+  the sidechain.
 - `tests/test_plugin.cpp` is a small CLAP host that loads the built bundle and
   checks the lifecycle, ports, parameters, sample-accurate notes, sleep and
   state.
 
 ## clap-validator
 
-clap-validator 0.4.1: 35 passed, 0 failed, 9 skipped. The skipped tests are
+clap-validator 0.4.1: 36 passed, 0 failed, 8 skipped (the input port lets one more test run). The skipped tests are
 for extensions the plugin does not have, such as 64-bit audio, configurable
 audio ports and preset discovery.
 

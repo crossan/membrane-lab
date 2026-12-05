@@ -55,6 +55,15 @@
 // marble that is not rolling conserves energy exactly; rolling moves the
 // patch between steps, which is not exactly energy-conserving, so rolling
 // resistance keeps it on the safe side.
+//
+// The voice-coil actuator (Actuator) is a mass (coil and cone) on a
+// suspension spring to a frame fixed to the drum, driven by a force (the
+// sidechain), touching the head through a HertzContact tip. Preload is where
+// the spring rests: pressed into the head, or held off it with a gap, so the
+// tip can leave the head and slap back. The spring uses the same
+// energy-conserving form as the air, k ((z[n+1] + z[n-1]) / 2 - rest), so a
+// stiff suspension cannot make the scheme unstable; energy
+// k ((z[n] - rest)^2 + (z[n-1] - rest)^2) / 4.
 
 #include "membrane/CircularMembrane.h"
 
@@ -136,6 +145,15 @@ struct HertzContact {
             if (std::fabs(r) < 1e-15) {
                 slope = 0.5 * stiffnessAt(e0);
                 return force(e0);
+            }
+            const double x = r / e0;
+            if (e0 > 0.0 && x > -1.0 && std::fabs(x) < 0.5) {
+                // Compressed before and after, by nearly the same: Phi(e0 + r) - Phi(e0)
+                // would lose most of its digits (a contact pressed on steadily, as
+                // it settles), so take it as phi0 ((1 + x)^(alpha+1) - 1) instead.
+                const double f = phi0 * std::expm1((exponent + 1.0) * std::log1p(x)) / r;
+                slope = std::fabs(x) < 1e-6 ? 0.5 * stiffnessAt(e0 + 0.5 * r) : (force(e0 + r) - f) / r;
+                return f;
             }
             const double f = (potential(e0 + r) - phi0) / r;
             slope = (force(e0 + r) - f) / r;
@@ -445,6 +463,146 @@ private:
     bool on_ = false, moved_ = false;
 };
 
+// A voice-coil actuator, for Drum::setActuator.
+struct ActuatorParams {
+    double mass = 0.01;         // kg, coil and cone
+    double resonance = 100;     // Hz, the mass on its suspension
+    double q = 1.0;             // the suspension's damping: higher = less; 0 = none
+    double preload = 0.0005;    // m: the spring rests this far into the head (negative: held off, a gap)
+    double stiffness = 1e7;     // K, N/m^1.5: a rubber tip
+    double exponent = 1.5;
+    double width = 0.015;       // m, the tip's patch on the head
+    double settleTime = 0.05;   // s: the preload eases in (and follows changes) over this, so it makes no thump
+};
+
+// A voice coil on a spring, pressed against (or held off) the head and
+// driven by a force each sample (Drum::drive).
+template <typename T>
+class Actuator {
+public:
+    using Patch = typename CircularMembrane<T>::Patch;
+    using When = typename CircularMembrane<T>::When;
+
+    void reserve(std::size_t points) { patch_.reserve(points); }
+
+    // Mount it over x, y (units of the radius), the tip just touching the
+    // head as it is now and at rest.
+    void place(CircularMembrane<T>& head, double x, double y, const ActuatorParams& a) {
+        validate(a);
+        params_ = a;
+        x_ = x;
+        y_ = y;
+        on_ = true;
+        attach(head);
+        base_ = head.average(patch_, When::Now);
+        body_.z = body_.zPrev = base_;
+        felt_.eta = felt_.etaPrev = 0.0;
+        preloadNow_ = preloadMid_ = params_.settleTime > 0 ? 0.0 : params_.preload;
+        rest_ = base_ + preloadNow_;
+    }
+
+    // New settings, leaving it where it is and as it moves.
+    void setParams(const ActuatorParams& a) {
+        validate(a);
+        params_ = a;
+        setCoefficients();
+    }
+
+    void remove() {
+        on_ = false;
+        patch_.clear();
+    }
+    bool on() const { return on_; }
+
+    // Onto another grid (or the same one retuned): read the head again.
+    void attach(CircularMembrane<T>& head) {
+        if (!on_) return;
+        k_ = head.timeStep();
+        head.makePatch(x_, y_, params_.width, patch_);
+        felt_.eta = body_.z - head.average(patch_, When::Now);
+        felt_.etaPrev = body_.zPrev - head.average(patch_, When::Before);
+        setCoefficients();
+    }
+
+    // Silence: at rest with the head (the frame and preload stay).
+    void settle(CircularMembrane<T>& head) {
+        if (!on_) return;
+        base_ = head.average(patch_, When::Now);
+        body_.z = body_.zPrev = base_;
+        felt_.eta = felt_.etaPrev = 0.0;
+        preloadNow_ = preloadMid_ = params_.settleTime > 0 ? 0.0 : params_.preload;
+        rest_ = base_ + preloadNow_;
+    }
+
+    const Patch& patch() const { return patch_; }
+
+    // Between the head's beginStep() and endStep(), with Drum solving; see
+    // Mallet::begin. `drive` is the coil's force this step (N, into the head).
+    Contact<T> begin(CircularMembrane<T>& head, double drive) {
+        // The preload follows its setting smoothly, through two one-pole stages so
+        // it starts gently too (98% of the way in settleTime): placing it, waking
+        // it or turning Preload makes no thump.
+        if (params_.settleTime > 0) {
+            const double c = std::min(1.0, 6.0 * k_ / params_.settleTime);
+            preloadMid_ += (params_.preload - preloadMid_) * c;
+            preloadNow_ += (preloadMid_ - preloadNow_) * c;
+        } else {
+            preloadNow_ = preloadMid_ = params_.preload;
+        }
+        rest_ = base_ + preloadNow_;
+        // m (z+ - 2z + z-) / k^2 = -s ((z+ + z-) / 2 - rest) - r (z+ - z-) / 2k + drive - F
+        const double a = params_.mass / (k_ * k_), r = damping_ / (2.0 * k_);
+        const double d = a + 0.5 * spring_ + r;
+        zFree_ = (a * (2.0 * body_.z - body_.zPrev) - spring_ * (0.5 * body_.zPrev - rest_) + r * body_.zPrev + drive) / d;
+        forceToZ_ = 1.0 / d;
+        return {&felt_, &patch_, zFree_ - head.average(patch_, When::Next),
+                head.forceToDisplacement() * head.patchW2(patch_) + forceToZ_};
+    }
+
+    void finish(CircularMembrane<T>& head, double force, double etaNext) {
+        head.push(patch_, force, head.forceToDisplacement());
+        body_.advance(zFree_ - forceToZ_ * force);
+        felt_.commit(etaNext);
+    }
+
+    // Moving mass, suspension spring and tip, on the membrane's energy() time grid.
+    double energy() const {
+        if (!on_) return 0.0;
+        const double a = body_.z - rest_, b = body_.zPrev - rest_;
+        return body_.kineticEnergy(k_) + 0.25 * spring_ * (a * a + b * b) + felt_.energy();
+    }
+
+    bool inContact() const { return on_ && felt_.eta > 0.0; }
+    double position() const { return body_.z; } // m, the tip, along u
+    double x() const { return x_; }
+    double y() const { return y_; }
+    const ActuatorParams& params() const { return params_; }
+
+private:
+    static void validate(const ActuatorParams& a) {
+        if (!(a.mass > 0) || !(a.resonance > 0) || !(a.q >= 0) || !std::isfinite(a.preload) || !(a.stiffness > 0) ||
+            !(a.exponent >= 1) || !(a.width > 0) || !(a.settleTime >= 0))
+            throw std::invalid_argument("invalid actuator parameters");
+    }
+    void setCoefficients() {
+        constexpr double pi = 3.141592653589793;
+        const double w = 2.0 * pi * params_.resonance;
+        spring_ = params_.mass * w * w;
+        damping_ = params_.q > 0 ? params_.mass * w / params_.q : 0.0;
+        body_.mass = params_.mass;
+        felt_.stiffness = params_.stiffness;
+        felt_.exponent = params_.exponent;
+    }
+
+    Patch patch_;
+    PointMass body_;
+    HertzContact felt_;
+    ActuatorParams params_;
+    double x_ = 0, y_ = 0, k_ = 0, base_ = 0, rest_ = 0, preloadNow_ = 0, preloadMid_ = 0;
+    double spring_ = 0, damping_ = 0, zFree_ = 0, forceToZ_ = 0;
+    bool on_ = false;
+};
+
 // The air under the head, for Drum::setCavity.
 struct CavityParams {
     double volume = 0;          // m^3; 0 = no cavity (an open drum)
@@ -578,6 +736,7 @@ public:
     void reserve(std::size_t maxSide) {
         mallet_.reserve(maxSide * maxSide);
         marble_.reserve(maxSide * maxSide);
+        actuator_.reserve(maxSide * maxSide);
     }
 
     // Attach to another membrane, such as one with a new grid that has taken
@@ -588,6 +747,7 @@ public:
         mallet_.clear();
         cavity_.attach(head);
         marble_.attach(head);
+        actuator_.attach(head);
     }
 
     // Air under the head (volume 0: none). Applies at once, to a ringing head too.
@@ -602,7 +762,17 @@ public:
     void headRetuned() {
         cavity_.attach(*head_);
         marble_.attach(*head_);
+        actuator_.attach(*head_);
     }
+
+    // A voice-coil actuator mounted over x, y (units of the radius), or moved there.
+    void setActuator(double x, double y, const ActuatorParams& a = ActuatorParams{}) { actuator_.place(*head_, x, y, a); }
+    // New actuator settings without moving it.
+    void setActuatorParams(const ActuatorParams& a) { actuator_.setParams(a); }
+    void removeActuator() { actuator_.remove(); }
+    const Actuator<T>& actuator() const { return actuator_; }
+    // The coil's force for the next step(), N (positive pushes into the head).
+    void drive(double force) { drive_ = force; }
 
     // A marble resting on the head at x, y (units of the radius), or move it there.
     void setMarble(double x, double y, const MarbleParams& m = MarbleParams{}) { marble_.place(*head_, x, y, m); }
@@ -624,14 +794,16 @@ public:
         head_->beginStep();
         const bool air = cavity_.on();
         if (air) cavity_.prepare(*head_);
-        Contact<T> c[2];
-        int n = 0, malletAt = -1, marbleAt = -1;
+        Contact<T> c[kMaxContacts];
+        int n = 0, malletAt = -1, marbleAt = -1, actuatorAt = -1;
         if (mallet_.active()) { malletAt = n; c[n++] = mallet_.begin(*head_); }
         if (marble_.on()) { marbleAt = n; c[n++] = marble_.begin(*head_); }
-        double force[2] = {0, 0}, next[2] = {0, 0};
+        if (actuator_.on()) { actuatorAt = n; c[n++] = actuator_.begin(*head_, drive_); }
+        double force[kMaxContacts] = {}, next[kMaxContacts] = {};
         if (n > 0) solveContacts(c, n, air, force, next);
         if (malletAt >= 0) mallet_.finish(*head_, force[malletAt], next[malletAt]);
         if (marbleAt >= 0) marble_.finish(*head_, force[marbleAt], next[marbleAt]);
+        if (actuatorAt >= 0) actuator_.finish(*head_, force[actuatorAt], next[actuatorAt]);
         if (air) cavity_.interact(*head_); // the pressure the solve assumed
         return head_->endStep();
     }
@@ -642,11 +814,13 @@ public:
         mallet_.clear();
         cavity_.reset();
         marble_.settle(*head_); // stays where it is, at rest
+        actuator_.settle(*head_);
     }
 
     // Membrane (its energy() is per unit density) plus mallet, in joules.
     double totalEnergy() const {
-        return head_->params().density * head_->energy() + mallet_.energy() + cavity_.energy() + marble_.energy();
+        return head_->params().density * head_->energy() + mallet_.energy() + cavity_.energy() + marble_.energy() +
+               actuator_.energy();
     }
     double malletEnergy() const { return mallet_.energy(); }
     bool malletInContact() const { return mallet_.inContact(); }
@@ -662,7 +836,7 @@ private:
     // separate patches is weak, so it settles in a few rounds).
     void solveContacts(Contact<T>* c, int n, bool air, double* force, double* next) {
         const double forceToU = head_->forceToDisplacement();
-        double reach[2] = {0, 0}, C[2][2] = {{0, 0}, {0, 0}};
+        double reach[kMaxContacts] = {}, C[kMaxContacts][kMaxContacts] = {};
         if (air) {
             const double p0 = cavity_.pressureNow(*head_);
             for (int i = 0; i < n; ++i) {
@@ -690,9 +864,12 @@ private:
     }
 
     CircularMembrane<T>* head_;
+    static constexpr int kMaxContacts = 3;
     Mallet<T> mallet_;
     Marble<T> marble_;
+    Actuator<T> actuator_;
     AirCavity<T> cavity_;
+    double drive_ = 0;
 };
 
 } // namespace membrane

@@ -55,7 +55,8 @@ void defaultHitLevel() {
 void audioThreadDoesNotAllocate() {
     DrumEngine e;
     e.activate(48000.0);
-    std::vector<float> l(256), r(256);
+    std::vector<float> l(256), r(256), side(256);
+    for (int n = 0; n < 256; ++n) side[n] = 0.5f * std::sin(0.05f * n); // the sidechain, for the actuator
     const long before = g_allocations.load();
     for (int round = 0; round < 4; ++round) {
         for (uint32_t id = 0; id < membrane::kParamCount; ++id) {
@@ -65,7 +66,7 @@ void audioThreadDoesNotAllocate() {
         }
         e.setParam(membrane::kDecay, 0.1); // short, so the sleep path runs too
         e.noteOn(0.9);
-        for (int b = 0; b < 40; ++b) e.render(l.data(), r.data(), 256);
+        for (int b = 0; b < 40; ++b) e.render(l.data(), r.data(), 256, side.data(), b % 2 ? nullptr : side.data());
         e.noteOn(0.3);
         e.choke();
         e.render(l.data(), r.data(), 256);
@@ -667,6 +668,77 @@ void marbleInTheDrum() {
     check(e.scene()->marble().x() > before + 0.3, "Tilt rolls the marble downhill", e.scene()->marble().x());
 }
 
+// The actuator, driven by the sidechain: it wakes the drum and plays the
+// head with no note; settings move it smoothly; it survives grid changes;
+// the drum sleeps once the sidechain stops.
+void actuatorPlaysTheSidechain() {
+    auto run = [](DrumEngine& e, double seconds, double hz, double amp, std::vector<float>* out = nullptr) {
+        std::vector<float> l(64), r(64), side(64);
+        static double phase = 0.0;
+        for (int b = 0; b < int(seconds * 48000 / 64); ++b) {
+            for (auto& x : side) {
+                x = static_cast<float>(amp * std::sin(phase));
+                phase += 2.0 * 3.141592653589793 * hz / 48000.0;
+            }
+            e.render(l.data(), r.data(), 64, side.data(), side.data());
+            if (out) out->insert(out->end(), l.begin(), l.end());
+        }
+    };
+    DrumEngine e;
+    e.activate(48000.0);
+    std::vector<float> off;
+    run(e, 0.2, 150.0, 0.5, &off);
+    check(e.asleep() && peakOf(off) == 0.0, "no actuator: the sidechain does nothing", peakOf(off));
+
+    e.setParam(membrane::kActDrive, 10.0);
+    const auto& a = e.scene()->actuator();
+    check(a.on() && std::fabs(a.x() - 0.0) < 1e-12 && std::fabs(a.y() - 0.6) < 1e-12, "the actuator sits where Position and Angle say",
+          a.y());
+    std::vector<float> on;
+    run(e, 1.0, 150.0, 0.5, &on);
+    const std::vector<float> tail(on.begin() + 24000, on.end());
+    const double f = peakFrequency(tail);
+    std::printf("      10 N, half scale at 150 Hz: peak %.1f dBFS at %.1f Hz\n", 20 * std::log10(peakOf(tail)), f);
+    check(!e.asleep() && std::fabs(f / 150.0 - 1.0) < 0.01, "the sidechain wakes the drum and plays the head at its frequency", f);
+
+    // Turning Preload all the way, with the sidechain silent: a gentle push, no thump.
+    run(e, 1.0, 150.0, 0.0); // let the ring die down
+    std::vector<float> push;
+    e.setParam(membrane::kActPreload, 5.0);
+    run(e, 0.3, 150.0, 0.0, &push);
+    std::printf("      Preload 0.5 -> 5 mm, nothing playing: peak %.1f dB below a default hit\n", 20 * std::log10(0.45 / peakOf(push)));
+    check(peakOf(push) < 0.45 * 0.03, "turning Preload makes no thump (30 dB below a default hit)", peakOf(push));
+    e.setParam(membrane::kActPreload, 3.0);
+
+    // A new grid while driven: the actuator moves with it and keeps playing.
+    const auto* head = e.membrane();
+    e.setParam(membrane::kSize, 22.0);
+    std::vector<float> bigger;
+    run(e, 0.5, 150.0, 0.5, &bigger);
+    check(e.membrane() != head && e.scene()->actuator().on() && std::fabs(e.scene()->actuator().y() - 0.6) < 1e-12 &&
+              std::isfinite(peakOf(bigger)) && peakOf(bigger) > 1e-3 && peakOf(bigger) < 1.0,
+          "a new grid keeps the actuator, playing", peakOf(bigger));
+
+    // A gap: held off the head, a quiet signal never reaches it, a loud one does.
+    e.setParam(membrane::kActPreload, -2.0);
+    run(e, 1.0, 150.0, 0.0); // settle onto the gap
+    std::vector<float> soft, loud;
+    run(e, 0.3, 150.0, 0.01, &soft);
+    run(e, 0.3, 40.0, 1.0, &loud);
+    std::printf("      2 mm gap: soft signal peak %.2g, loud signal peak %.2g\n", peakOf(soft), peakOf(loud));
+    check(peakOf(soft) < 1e-4 && peakOf(loud) > 1e-2, "with a gap, only a loud signal reaches the head", peakOf(loud));
+
+    int blocks = 0;
+    std::vector<float> l(64), r(64), silent(64);
+    while (!e.asleep() && blocks < 48000 * 20 / 64) {
+        e.render(l.data(), r.data(), 64, silent.data(), silent.data());
+        ++blocks;
+    }
+    check(e.asleep(), "the drum sleeps once the sidechain stops (s)", blocks * 64 / 48000.0);
+    e.setParam(membrane::kActDrive, 0.0);
+    check(!e.scene()->actuator().on(), "Drive 0 takes the actuator away", 1);
+}
+
 int main() {
     defaultHitLevel();
     audioThreadDoesNotAllocate();
@@ -684,6 +756,7 @@ int main() {
     portMicAddsTheBoom();
     cavitySurvivesSweeps();
     marbleInTheDrum();
+    actuatorPlaysTheSidechain();
     fallsAsleepAfterDecay();
     anySampleRate();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);

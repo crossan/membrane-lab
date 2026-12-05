@@ -85,6 +85,10 @@ const char* unitOf(uint32_t id) {
     case kMarbleAngle:
     case kTilt:
     case kTiltDirection: return "deg";
+    case kActDrive: return "N";
+    case kActAngle: return "deg";
+    case kActPreload: return "mm";
+    case kActResonance: return "Hz";
     case kGlide: return "ms";
     case kBendRange: return "st";
     default: return "";
@@ -184,6 +188,14 @@ clap_process_status MembranePlugin::process(const clap_process* process) noexcep
     if (process->audio_outputs_count < 1 || process->audio_outputs[0].channel_count < 2) return CLAP_PROCESS_ERROR;
     float* left = process->audio_outputs[0].data32[0];
     float* right = process->audio_outputs[0].data32[1];
+    // The sidechain, if the host connected one: it drives the actuator.
+    const float* sideLeft = nullptr;
+    const float* sideRight = nullptr;
+    if (process->audio_inputs_count >= 1 && process->audio_inputs[0].data32) {
+        const clap_audio_buffer& side = process->audio_inputs[0];
+        if (side.channel_count >= 1) sideLeft = side.data32[0];
+        if (side.channel_count >= 2) sideRight = side.data32[1];
+    }
 
     // Render up to each event, apply it, carry on: sample-accurate hits and automation.
     const clap_input_events* in = process->in_events;
@@ -193,7 +205,9 @@ clap_process_status MembranePlugin::process(const clap_process* process) noexcep
     auto renderTo = [&](uint32_t end) {
         if (end <= done) return;
         sounded = sounded || !engine_.asleep();
-        engine_.render(left + done, right + done, end - done);
+        engine_.render(left + done, right + done, end - done, sideLeft ? sideLeft + done : nullptr,
+                       sideRight ? sideRight + done : nullptr);
+        sounded = sounded || !engine_.asleep(); // the sidechain may have woken it
         done = end;
     };
     for (uint32_t i = 0; i < count; ++i) {
@@ -209,10 +223,19 @@ clap_process_status MembranePlugin::process(const clap_process* process) noexcep
     return engine_.asleep() ? CLAP_PROCESS_SLEEP : CLAP_PROCESS_CONTINUE;
 }
 
-uint32_t MembranePlugin::audioPortsCount(bool isInput) const noexcept { return isInput ? 0 : 1; }
+uint32_t MembranePlugin::audioPortsCount(bool) const noexcept { return 1; }
 
 bool MembranePlugin::audioPortsInfo(uint32_t index, bool isInput, clap_audio_port_info* info) const noexcept {
-    if (isInput || index != 0) return false;
+    if (index != 0) return false;
+    if (isInput) { // not main: the host offers it as a sidechain
+        info->id = 1;
+        std::snprintf(info->name, sizeof(info->name), "%s", "Sidechain");
+        info->flags = 0;
+        info->channel_count = 2;
+        info->port_type = CLAP_PORT_STEREO;
+        info->in_place_pair = CLAP_INVALID_ID;
+        return true;
+    }
     info->id = 0;
     std::snprintf(info->name, sizeof(info->name), "%s", "Main");
     info->flags = CLAP_AUDIO_PORT_IS_MAIN;
@@ -264,6 +287,7 @@ bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, 
     case kStrike:
     case kPickup:
     case kMarblePos:
+    case kActPos:
         std::snprintf(display, size, "%.0f%%", value * 100.0);
         break;
     case kMarbleMass:
@@ -273,7 +297,19 @@ bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, 
     case kMarbleAngle:
     case kTilt:
     case kTiltDirection:
+    case kActAngle:
         std::snprintf(display, size, "%.0f deg", value);
+        break;
+    case kActDrive:
+        if (value <= 0.0) std::snprintf(display, size, "none");
+        else std::snprintf(display, size, "%.3g N", value);
+        break;
+    case kActPreload: // negative: held off the head
+        if (value < 0.0) std::snprintf(display, size, "%.2f mm (gap)", value);
+        else std::snprintf(display, size, "%.2f mm", value);
+        break;
+    case kActResonance:
+        std::snprintf(display, size, "%.0f Hz", value);
         break;
     case kPickupAngle:
     case kPickupSpread:
@@ -315,14 +351,14 @@ bool MembranePlugin::paramsTextToValue(clap_id id, const char* display, double* 
     char* end = nullptr;
     if ((id == kShellDepth && std::strncmp(display, "open", 4) == 0) ||
         (id == kPortSize && std::strncmp(display, "sealed", 6) == 0) ||
-        (id == kMarbleMass && std::strncmp(display, "none", 4) == 0)) {
+        ((id == kMarbleMass || id == kActDrive) && std::strncmp(display, "none", 4) == 0)) {
         *value = 0.0;
         return true;
     }
     double v = std::strtod(display, &end);
     if (end == display) return false;
     if (id == kHardness) v = v > 0 ? std::log10(v) : kParams[id].min;
-    if ((id == kStrike || id == kPickup || id == kMarblePos) && std::strchr(display, '%')) v /= 100.0;
+    if ((id == kStrike || id == kPickup || id == kMarblePos || id == kActPos) && std::strchr(display, '%')) v /= 100.0;
     *value = std::clamp(v, kParams[id].min, kParams[id].max);
     return true;
 }

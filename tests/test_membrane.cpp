@@ -869,6 +869,123 @@ void marbleRollsOnATilt() {
           rig.drum.marble().x());
 }
 
+// The voice-coil actuator: with no drive and no suspension loss, the whole
+// scene's energy is conserved, here with a mallet, a marble held in place
+// and a sealed cavity too (three contacts and the air, solved together).
+void actuatorEnergyIsConserved() {
+    for (bool everything : {false, true}) {
+        auto p = smallDrum();
+        p.t60 = 0.0;
+        p.hfDamping = 0.0;
+        Rig<double> rig(p);
+        membrane::ActuatorParams a;
+        a.q = 0.0;
+        a.settleTime = 0.0;
+        a.preload = 0.0005; // the spring pushes it in: it oscillates against the head
+        rig.drum.setActuator(0.3, 0.3, a);
+        if (everything) {
+            membrane::CavityParams c;
+            c.volume = 0.004;
+            rig.drum.setCavity(c);
+            membrane::MarbleParams m;
+            m.settleTime = 0.0;
+            m.rollingLoss = 1e12;
+            rig.drum.setMarble(-0.4, 0.3, m);
+            rig.drum.hitMallet(0.3, -0.3, 4.0);
+        }
+        rig.drum.step();
+        const double e0 = rig.drum.totalEnergy();
+        double worst = 0.0;
+        for (int n = 0; n < 20000; ++n) {
+            rig.drum.step();
+            worst = std::max(worst, std::fabs(rig.drum.totalEnergy() - e0) / e0);
+        }
+        check(worst < 1e-9, everything ? "actuator lossless drift, with mallet, marble and air" : "actuator lossless energy drift",
+              worst);
+    }
+}
+
+void actuatorLossyEnergyNeverIncreases() {
+    auto p = smallDrum();
+    p.t60 = 0.8;
+    p.hfDamping = 0.002;
+    Rig<double> rig(p);
+    membrane::ActuatorParams a;
+    a.settleTime = 0.0;
+    rig.drum.setActuator(0.3, 0.3, a);
+    rig.drum.hitMallet(-0.3, 0.0, 4.0);
+    rig.drum.step();
+    double prev = rig.drum.totalEnergy(), worstRise = 0.0;
+    const double e0 = prev;
+    for (int n = 0; n < 20000; ++n) {
+        rig.drum.step();
+        const double e = rig.drum.totalEnergy();
+        worstRise = std::max(worstRise, (e - prev) / e0);
+        prev = e;
+    }
+    check(worstRise <= 1e-12, "actuator lossy energy never rises (worst rise)", worstRise);
+}
+
+// Drive a sine through the actuator: pressed firmly on, it stays in contact
+// and the head sounds at the drive frequency; pressed lightly and driven hard,
+// it leaves the head and slaps back about once a cycle; held off with a gap,
+// it touches only when driven hard enough.
+struct Driven { int leaves; bool everTouched; double peakHz; };
+Driven driveActuator(double preload, double force, double hz) {
+    auto p = smallDrum();
+    p.t60 = 1.0;
+    Rig<double> rig(p);
+    membrane::ActuatorParams a;
+    a.preload = preload;
+    rig.drum.setActuator(0.3, 0.2, a);
+    for (int n = 0; n < 4800; ++n) rig.drum.step(); // settle the preload
+    Driven d{0, false, 0.0};
+    bool was = rig.drum.actuator().inContact();
+    std::vector<double> y(24000);
+    for (std::size_t n = 0; n < y.size(); ++n) {
+        rig.drum.drive(force * std::sin(2.0 * 3.141592653589793 * hz * double(n) / p.sampleRate));
+        y[n] = rig.drum.step();
+        const bool touching = rig.drum.actuator().inContact();
+        if (was && !touching) ++d.leaves;
+        d.everTouched = d.everTouched || touching;
+        was = touching;
+    }
+    d.peakHz = goertzelPeak(y, hz, p.sampleRate);
+    return d;
+}
+
+void actuatorDrivesTheHead() {
+    const Driven firm = driveActuator(0.002, 0.5, 200.0);
+    const Driven slap = driveActuator(0.00002, 5.0, 80.0);
+    const Driven gapQuiet = driveActuator(-0.001, 0.0, 80.0);
+    const Driven gapHard = driveActuator(-0.001, 20.0, 80.0);
+    std::printf("      firm: %d leaves, head at %.1f Hz; light + hard: %d leaves in 40 cycles; gap: %s / %s\n", firm.leaves,
+                firm.peakHz, slap.leaves, gapQuiet.everTouched ? "touches" : "never touches",
+                gapHard.everTouched ? "touches when driven" : "never touches when driven");
+    check(firm.leaves == 0 && std::fabs(firm.peakHz / 200.0 - 1.0) < 0.002, "firmly pressed: stays on, plays the drive", firm.peakHz);
+    check(slap.leaves >= 30, "lightly pressed, driven hard: leaves and slaps back about once a cycle", slap.leaves);
+    check(!gapQuiet.everTouched && gapHard.everTouched, "held off with a gap: touches only when driven", gapHard.everTouched);
+}
+
+void actuatorFloatStaysStable() {
+    auto p = smallDrum();
+    p.t60 = 0.0;
+    p.stretchModulus = kMylar;
+    Rig<float> rig(p);
+    membrane::ActuatorParams a;
+    a.preload = -0.0005;
+    rig.drum.setActuator(0.0, 0.0, a);
+    float peak = 0.0f;
+    bool finite = true;
+    for (int n = 0; n < 48000 * 2; ++n) {
+        rig.drum.drive((n / 120) % 2 ? 30.0 : -30.0); // a hard square wave
+        const float y = rig.drum.step();
+        finite = finite && std::isfinite(y);
+        peak = std::max(peak, std::fabs(y));
+    }
+    check(finite && peak < 50.0f, "actuator float hard square drive stays bounded (peak m/s)", peak);
+}
+
 // What the plugin relies on: after reserve(), reconfiguring (to any grid that
 // fits), hitting, changing decay and stepping never touch the heap.
 void realTimePathDoesNotAllocate() {
@@ -897,6 +1014,8 @@ void realTimePathDoesNotAllocate() {
         air.volume = round == 2 ? 0.0 : 0.01;
         drum.setCavity(air);
         drum.setMarble(0.2 * round - 0.3, 0.1);
+        drum.setActuator(0.1, -0.4);
+        drum.drive(1.0);
         drum.hitMallet(0.3, 0.1, 2.0);
         for (int n = 0; n < 2000; ++n) drum.step();
         d.setT60(0.5);
@@ -1063,6 +1182,10 @@ int main() {
     marbleRollsDownhill();
     marbleFloatStaysStable();
     marbleRollsOnATilt();
+    actuatorEnergyIsConserved();
+    actuatorLossyEnergyNeverIncreases();
+    actuatorDrivesTheHead();
+    actuatorFloatStaysStable();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);
     return failures ? 1 : 0;
 }

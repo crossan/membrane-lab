@@ -57,6 +57,11 @@ enum ParamId : uint32_t {
     kMarbleAngle = 24,
     kTilt = 25,
     kTiltDirection = 26,
+    kActDrive = 27,
+    kActPos = 28,
+    kActAngle = 29,
+    kActPreload = 30,
+    kActResonance = 31,
     kParamCount
 };
 
@@ -111,6 +116,15 @@ inline constexpr ParamSpec kParams[kParamCount] = {
     // The drum tilted from flat, so the marble rolls downhill. Only the marble feels it.
     {kTilt, "Tilt", "Marble", 0.0, 45.0, 0.0, Applies::Live},                     // degrees
     {kTiltDirection, "Tilt Direction", "Marble", 0.0, 360.0, 0.0, Applies::Live}, // downhill, degrees from the strike line
+    // A voice coil on a spring against the head, driven by the sidechain input (left and
+    // right summed to mono). Drive is the force at a full-scale signal. 0 N = no actuator.
+    {kActDrive, "Actuator Drive", "Actuator", 0.0, 50.0, 0.0, Applies::Live},         // N at full scale
+    {kActPos, "Actuator Position", "Actuator", 0.0, 0.92, 0.6, Applies::Live},        // fraction of radius from centre
+    {kActAngle, "Actuator Angle", "Actuator", 0.0, 360.0, 90.0, Applies::Live},       // degrees from the strike line
+    // How far the spring would push the tip past the head's surface: positive presses
+    // it on, negative holds it off with a gap.
+    {kActPreload, "Actuator Preload", "Actuator", -5.0, 5.0, 0.5, Applies::Live},     // mm
+    {kActResonance, "Actuator Resonance", "Actuator", 20.0, 1000.0, 100.0, Applies::Live}, // Hz, the coil on its spring
 };
 
 class DrumEngine {
@@ -137,6 +151,7 @@ public:
         applyPickup();
         applyCavity();
         applyMarble();
+        applyActuator(true);
         gridPending_ = false;
         asleep_ = true;
     }
@@ -178,6 +193,13 @@ public:
         case kMarbleMass:
         case kMarblePos:
         case kMarbleAngle: applyMarble(); break;
+        case kActDrive: // on or off; otherwise read as each block renders
+            if ((value > 0.0) != scene_->actuator().on()) applyActuator(true);
+            break;
+        case kActPos:
+        case kActAngle: applyActuator(true); break;
+        case kActPreload:
+        case kActResonance: applyActuator(false); break;
         case kTilt:
         case kTiltDirection: // the marble stays where it is and starts rolling
             if (scene_->marble().on()) scene_->setTilt(values_[kTilt] * kDegree, values_[kTiltDirection] * kDegree);
@@ -258,9 +280,21 @@ public:
     double pitch() const { return notePitch_ + bend_ * values_[kBendRange] + tuning_; }
     bool gliding() const { return gliding_; }
 
-    // Audio thread. Left and right from two pickups on the head.
-    void render(float* left, float* right, uint32_t frames) {
+    // Audio thread. Left and right from two pickups on the head. The
+    // sidechain (either may be null) drives the actuator, if there is one;
+    // sound on it wakes the drum.
+    void render(float* left, float* right, uint32_t frames, const float* sideLeft = nullptr,
+                const float* sideRight = nullptr) {
         if (active() && gridPending_ && !scene_->malletActive()) updateGrid(false);
+        const bool driven = active() && scene_->actuator().on() && (sideLeft || sideRight);
+        float sidePeak = 0.0f;
+        if (driven) {
+            for (uint32_t n = 0; n < frames; ++n) sidePeak = std::max(sidePeak, std::fabs(side(sideLeft, sideRight, n)));
+            if (asleep_ && sidePeak > kQuiet) {
+                asleep_ = false;
+                quietSamples_ = 0;
+            }
+        }
         if (!active() || asleep_) {
             std::fill(left, left + frames, 0.0f);
             std::fill(right, right + frames, 0.0f);
@@ -279,7 +313,9 @@ public:
             const double headArea = 3.141592653589793 * values_[kSize] * values_[kSize] * 1e-4;
             const float portGain = static_cast<float>(values_[kPortMic] * 1e-2 * air.portArea() / headArea);
             const bool port = portGain > 0.0f && air.on();
+            const double force = values_[kActDrive];
             for (uint32_t n = done; n < end; ++n) {
+                if (driven) scene_->drive(force * side(sideLeft, sideRight, n));
                 const float head = scene_->step();
                 const float mic = port ? portGain * static_cast<float>(air.portVelocity()) : 0.0f; // the same frame
                 const float l = (head + mic) * gain;
@@ -291,9 +327,10 @@ public:
             if (gliding_) advanceGlide(end - done);
             done = end;
         }
-        // Once the mallet has gone and the head is below -120 dBFS for a
-        // quarter of a second, stop computing until the next hit.
-        if (!scene_->malletActive() && peak < 1e-6f) {
+        if (driven) scene_->drive(0.0);
+        // Once the mallet has gone, the sidechain is silent and the head is below
+        // -120 dBFS for a quarter of a second, stop computing until the next hit.
+        if (!scene_->malletActive() && peak < kQuiet && sidePeak <= kQuiet) {
             quietSamples_ += frames;
             if (quietSamples_ > 0.25 * sampleRate_) {
                 scene_->reset();
@@ -418,6 +455,31 @@ private:
         gridPending_ = false;
     }
 
+    // The sidechain at frame n, summed to mono.
+    static float side(const float* l, const float* r, uint32_t n) {
+        if (l && r) return 0.5f * (l[n] + r[n]);
+        return l ? l[n] : r[n];
+    }
+
+    // The actuator from its settings, or none when Drive is 0. `place`: put
+    // it where Position and Angle say (its preload eases in again); otherwise
+    // change its settings and leave it as it moves.
+    void applyActuator(bool place) {
+        if (values_[kActDrive] <= 0.0) {
+            scene_->removeActuator();
+            return;
+        }
+        ActuatorParams a;
+        a.preload = values_[kActPreload] * 1e-3;
+        a.resonance = values_[kActResonance];
+        if (place || !scene_->actuator().on()) {
+            const double r = values_[kActPos], angle = values_[kActAngle] * kDegree;
+            scene_->setActuator(r * std::cos(angle), r * std::sin(angle), a);
+        } else {
+            scene_->setActuatorParams(a);
+        }
+    }
+
     // Put the marble where Marble Position and Angle say, or take it away.
     void applyMarble() {
         if (values_[kMarbleMass] <= 0.0) {
@@ -456,6 +518,7 @@ private:
     }
 
     static constexpr uint32_t kGlideChunk = 32;
+    static constexpr float kQuiet = 1e-6f; // -120 dBFS
     static constexpr double kDegree = 3.141592653589793 / 180.0;
 
     // Tension's wave speed moved by `semitones`, kept within reach of the grid:

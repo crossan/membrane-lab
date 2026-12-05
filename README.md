@@ -43,6 +43,8 @@ cmake --build build --target install-clap     # the plugin, into ~/Library/Audio
                                                                    # very stretchy head: starts sharp, glides down
 ./build/membrane-render --out kick.wav --radius 0.2 --speed 60 --shell 0.35 --port 0.05 --mallet 6 --mallet-mass 0.04 --strike 0 0 --t60 0.6
                                                                    # sealed shell with a port
+./build/membrane-render --out slap.wav --actuator 0.3 0.2 --act-preload 0.00002 --act-drive 5 --act-sine 80
+                                                                   # a lightly pressed voice coil, slapping the head
 ./build/membrane-render --help
 ```
 
@@ -104,6 +106,11 @@ equation with two loss terms and optional bending stiffness (Bilbao,
 - `Drum::setMarble()` puts a ball on the head: gravity holds it there, the
   head throws it when it moves faster than gravity can follow (a rattle),
   and the slope under it rolls it downhill.
+- `Drum::setActuator()` mounts a voice coil over the head: a moving mass on
+  a damped spring, preloaded into the head (or held off it with a gap), and
+  touching it through a rubber tip (a Hertz contact). `Drum::drive()` sets
+  the coil's force each sample. Pressed on firmly, it drives the head; pressed
+  lightly and driven hard, it leaves the head and slaps back.
 - Objects and connections (`Drum.h`): the mallet is a `PointMass` joined to a
   patch of the membrane by a `HertzContact`. `Drum` is the scene. Each sample
   the membrane writes its next step without external forces
@@ -134,7 +141,12 @@ against Helmholtz behind a near-rigid head, and float stability. With the
 marble, they check energy (held still, with and without a cavity), that a
 rolling marble's drum only loses energy, that at rest the contact carries
 its weight, that a hard hit makes it rattle and a soft one does not, that it
-rolls downhill, and a long float run with hits.
+rolls downhill, and a long float run with hits. With the actuator, they check
+energy (alone, and with a mallet, a marble and a cavity: three contacts and
+the air solved together), that its suspension's loss only removes energy, that
+pressed on firmly it stays on and plays the drive frequency, that pressed
+lightly and driven hard it leaves about once a cycle, that held off with a gap
+it touches only when driven, and float stability under a hard square wave.
 
 ## Phase 1 to-do
 
@@ -189,7 +201,7 @@ a GUI.
 - [x] Note pitch → tension, single voice: Key Tracking (0–100%, default 0 so Drum Machine pads are unchanged), Root Key, Glide and Bend Range (parameters 16–19), plus MIDI pitch bend and CLAP tuning expressions (MPE). A note on a ringing head retunes the ring: at once, or sliding over Glide. An octave up measures 1.993×, a 200 ms glide to a fifth arrives within 1%, and bends and tuning are within 1%. During a glide the grid holds the highest pitch on the way and the head is retuned every 32 samples, so it costs no more CPU. A change at the same sample as a hit, before it sounds, now gets the hit made on the new grid (MPE tuning arrives just after its note). With no keys sent, output is byte-identical to before, except where a setting changed the grid at the same sample as a hit (a 3 s scripted run with sweeps, swaps and chokes is identical once settings come before the notes).
 - [x] Air cavity: the air under the head is a spring on the volume the head sweeps (`AirCavity` in `Drum.h`, a whole-head patch), with an optional port (a Helmholtz plug of air). Energy-conserving linear form, one exact scalar per sample, energy conserved to 5e-14 with a mallet, stiffness, stretch and a port. The mallet's patch overlaps the cavity's, so the two are solved together: the cavity is linear, so the mallet sees it as a shift in its free compression and compliance, and both stay exact. The (0,1) rise matches exact kettledrum theory (modes J0(kr) − J0(kR)) to 0.4%; a port behind a near-rigid head rings within 0.01% of Helmholtz. A real head is not rigid, so in the drum the "boom" mode sits below Helmholtz (76 Hz against 95 for a 15 cm head, 30 cm shell, 4 cm port). Plugin: Shell Depth (0 = open), Port Size, Port Mic (parameters 20–22). Cost: the volume sum is folded into the update loop (almost free); the even push on the whole head shares the stretch pass, or is one more pass (about 0.3 of a plain point, counted in the Grid Budget). Off, the output is byte-identical to before.
 - [x] Marble on the head (`Marble` in `Drum.h`): a mass pulled into the head by gravity, touching it through a Hertz sphere contact (α = 1.5), so the head throws it and it lands again (a rattle). The slope under it pushes it sideways (rolling, with rolling resistance), and it bounces off the rim rather than falling off. Its patch is rebuilt each sample as it moves; its weight eases in over 50 ms so placing it makes no thump. Contacts are now **solved together** (`Drum::solveContacts`): through shared patches and the air, each compression depends on every force, so the per-contact Hertz solves are iterated against each other until they agree. With the marble held still, energy is conserved to 1e-13, with a cavity too (solving one contact after another gave 6e-9). At rest the contact carries its weight to 0.02%; a 5 m/s hit throws a 5 g marble off 33 times in half a second, a tiny tap never. Rolling is not exactly energy-conserving (the patch moves between steps), but energy never rose in testing. Plugin: Marble Mass (0 = none), Position, Angle (parameters 23–25). No measurable CPU. Without a marble, output is byte-identical to before. Then Tilt: tilting the drum by θ leaves g·cos θ into the head and pulls the marble downhill along it with g·sin θ (5/7 of that for a rolling ball, measured within 0.02%), so it rolls to the low side of the rim and rattles there. Plugin: Tilt and Tilt Direction (parameters 26–27); only the marble feels it.
-- [ ] Voice-coil actuator: a cone mass on a preloaded spring, driven by sidechain audio and touching the head through a contact. With little preload it leaves the head and slaps back; with more it stays on and drives the head. Needs a sidechain audio input.
+- [x] Voice-coil actuator (`Actuator` in `Drum.h`): a 10 g moving mass on a damped spring (resonance and Q), driven by a force each sample (`Drum::drive`), touching the head through a rubber tip (Hertz, α = 1.5). Preload sets where the spring rests: into the head (pressed on) or short of it (a gap); it follows its setting through two smoothing stages over 50 ms, so placing it or turning it makes no thump (a full 0.5 → 5 mm sweep is 35 dB below a default hit). It is a third contact in the joint solve. Energy is conserved to 3e-13 with a mallet, a marble and a cavity all on the head. Pressed on with 2 mm, a 200 Hz drive plays the head at 200.0 Hz without leaving it; with 0.02 mm and a 5 N drive at 80 Hz it leaves and slaps back 40 times in 40 cycles; held off by 1 mm it never touches until driven. Finding this showed a flaw in every Hertz contact: on a contact pressed on steadily, the force came from a difference of two nearly equal potentials and lost most of its digits, so energy could rise by about 3e-8 of the stored energy per step. It is now computed without the cancellation (`expm1`/`log1p`), which also cut the marble's drift from 6.5e-13 to 1.5e-13. That changes marble renders, whose chaotic rattle magnifies a first difference of about 1e-5 of peak; mallet renders and the scripted engine run are byte-identical. Plugin: a stereo sidechain input (not main), and Actuator Drive (newtons at a full-scale signal; 0 = no actuator), Position, Angle, Preload (−5 to 5 mm) and Resonance (parameters 28–32). Sound on the sidechain wakes the drum; it sleeps once the sidechain and the head are quiet. About 5% CPU on a small grid, the same with any grid size.
 - [ ] Bow: friction that depends on the bow's speed relative to the head under it, solved per sample like the mallet. Pressure and speed suit MPE pressure.
 - [ ] Strings as objects; a marble on a string touching the head (buzz, like snares or a sitar's buzzing bridge)
 - [ ] Modal shell, driven by the force at the rim
