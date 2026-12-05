@@ -92,14 +92,16 @@ void gridRespectsPointBudget() {
     double worst = 0.0, worstWork = 0.0;
     for (double rate : {48000.0, 96000.0, 192000.0}) {
         for (double kappa : {0.0, 0.3})
-        for (double stretch : {0.0, 100.0}) {
+        for (double stretch : {0.0, 100.0})
+        for (double depth : {0.0, 30.0}) {
             DrumEngine e;
             e.activate(rate);
             e.setParam(membrane::kSize, 30.0);
             e.setParam(membrane::kTension, 50.0);
             e.setParam(membrane::kStiffness, kappa);
             e.setParam(membrane::kStretch, stretch);
-            const double cost = 1.0 + (kappa > 0 ? 1.0 : 0.0) + (stretch > 0 ? 1.0 : 0.0);
+            e.setParam(membrane::kShellDepth, depth);
+            const double cost = 1.0 + (kappa > 0 ? 1.0 : 0.0) + (stretch > 0 ? 1.0 : 0.0) + (depth > 0 && stretch == 0 ? 0.3 : 0.0);
             for (double budget : {2.0, 10.0, 20.0, 60.0}) {
                 e.setParam(membrane::kGridBudget, budget);
                 e.noteOn(0.5);
@@ -524,6 +526,88 @@ void bendAndTuningMoveTheRing() {
     check(std::fabs(reset - 1.0) < 0.01, "a new note starts with no tuning", reset);
 }
 
+// Goertzel power of x at f Hz.
+double powerAt(const std::vector<float>& x, double f, double rate = 48000.0) {
+    const double c = 2.0 * std::cos(2.0 * M_PI * f / rate);
+    double s1 = 0.0, s2 = 0.0;
+    for (float v : x) { const double s0 = v + c * s1 - s2; s2 = s1; s1 = s0; }
+    return s1 * s1 + s2 * s2 - c * s1 * s2;
+}
+
+// Shell Depth seals air under the head: the fundamental rises, more for a
+// shallower shell (a stiffer air spring). Open (0) is the drum as before.
+void shellDepthRaisesThePitch() {
+    auto pitchAt = [](double depth) {
+        DrumEngine e;
+        pitchRig(e, 0.0);
+        e.setParam(membrane::kShellDepth, depth);
+        e.noteOn(1.0);
+        return ringPitch(renderSeconds(e, 0.4), 0.1, 0.3, depth > 0 ? 300.0 : 255.0);
+    };
+    const double open = pitchAt(0.0), deep = pitchAt(40.0), shallow = pitchAt(10.0);
+    std::printf("      open %.1f Hz, 40 cm shell %.1f Hz, 10 cm shell %.1f Hz\n", open, deep, shallow);
+    check(deep > 1.02 * open && shallow > 1.05 * deep, "Shell Depth raises the pitch, shallower more", shallow / open);
+}
+
+// A port in the shell is a Helmholtz resonator, and Port Mic puts its sound
+// in the mix. The head is not a rigid wall: it gives under the pressure, so
+// the "boom" mode sits below the rigid-wall Helmholtz frequency (95 Hz for a
+// 15 cm head, 30 cm shell, 4 cm port). The port's own signal (mic on minus
+// mic off: the engine is deterministic) must peak there, and the mic must
+// lift the mix there.
+void portMicAddsTheBoom() {
+    const double pi = M_PI, V = pi * 0.15 * 0.15 * 0.30, S = pi * 0.04 * 0.04;
+    const double helmholtz = 343.0 / (2.0 * pi) * std::sqrt(S / (V * (0.01 + 1.7 * 0.04)));
+    auto render = [&](double mic) {
+        DrumEngine e;
+        pitchRig(e, 0.0);
+        e.setParam(membrane::kShellDepth, 30.0);
+        e.setParam(membrane::kPortSize, 4.0);
+        e.setParam(membrane::kPortMic, mic);
+        e.noteOn(1.0);
+        return renderSeconds(e, 1.0);
+    };
+    const auto off = render(0.0), on = render(100.0);
+    std::vector<float> port(on.size());
+    for (std::size_t i = 0; i < on.size(); ++i) port[i] = on[i] - off[i];
+    const double boom = peakFrequency(port, 30.0, 0.95 * helmholtz);
+    const double gain = 10.0 * std::log10(powerAt(on, boom) / powerAt(off, boom));
+    double peak = 0.0;
+    for (float v : on) peak = std::max(peak, double(std::fabs(v)));
+    std::printf("      rigid-wall Helmholtz %.1f Hz, boom %.1f Hz; Port Mic 100%% adds %.1f dB there; peak %.1f dBFS\n",
+                helmholtz, boom, gain, 20 * std::log10(peak));
+    check(boom > 0.6 * helmholtz && boom < 0.95 * helmholtz, "port boom sits below the rigid-wall Helmholtz (Hz)", boom);
+    check(gain > 6.0, "Port Mic adds the boom (dB at its frequency)", gain);
+    check(peak < 1.0, "Port Mic at 100% stays below full scale (peak)", peak);
+}
+
+// Sweeping Size and Tension with a ported cavity, while ringing: bounded,
+// and the air follows the head through retunes and new grids.
+void cavitySurvivesSweeps() {
+    DrumEngine e;
+    e.activate(48000.0);
+    e.setParam(membrane::kShellDepth, 15.0);
+    e.setParam(membrane::kPortSize, 3.0);
+    e.setParam(membrane::kPortMic, 100.0);
+    e.setParam(membrane::kStretch, 50.0);
+    std::vector<float> l(64), r(64);
+    double peak = 0.0;
+    bool finite = true;
+    for (int b = 0; b < 48000 * 2 / 64; ++b) {
+        if (b % 150 == 0) e.noteOn(1.0);
+        const double t = b * 64 / 48000.0;
+        e.setParam(membrane::kSize, 17.5 + 12.5 * std::sin(2 * M_PI * 0.7 * t));
+        e.setParam(membrane::kTension, 175 + 120 * std::sin(2 * M_PI * 0.5 * t));
+        e.setParam(membrane::kShellDepth, 50 + 45 * std::sin(2 * M_PI * 0.3 * t));
+        e.render(l.data(), r.data(), 64);
+        for (int n = 0; n < 64; ++n) {
+            finite = finite && std::isfinite(l[n]) && std::isfinite(r[n]);
+            peak = std::max(peak, double(std::max(std::fabs(l[n]), std::fabs(r[n]))));
+        }
+    }
+    check(finite && peak < 2.0, "cavity and port through sweeps of Size, Tension, depth (peak)", peak);
+}
+
 int main() {
     defaultHitLevel();
     audioThreadDoesNotAllocate();
@@ -537,6 +621,9 @@ int main() {
     keyTrackingFollowsNotes();
     glideSlidesTheRing();
     bendAndTuningMoveTheRing();
+    shellDepthRaisesThePitch();
+    portMicAddsTheBoom();
+    cavitySurvivesSweeps();
     fallsAsleepAfterDecay();
     anySampleRate();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);

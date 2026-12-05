@@ -77,7 +77,10 @@ const char* unitOf(uint32_t id) {
     case kGain: return "dB";
     case kGridBudget: return "k pts";
     case kStretch:
-    case kKeyTrack: return "%";
+    case kKeyTrack:
+    case kPortMic: return "%";
+    case kShellDepth:
+    case kPortSize: return "cm";
     case kGlide: return "ms";
     case kBendRange: return "st";
     default: return "";
@@ -265,7 +268,16 @@ bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, 
         break;
     case kStretch:
     case kKeyTrack:
+    case kPortMic:
         std::snprintf(display, size, "%.0f%%", value);
+        break;
+    case kShellDepth:
+        if (value <= 0.0) std::snprintf(display, size, "open");
+        else std::snprintf(display, size, "%.3g cm", value);
+        break;
+    case kPortSize:
+        if (value <= 0.0) std::snprintf(display, size, "sealed");
+        else std::snprintf(display, size, "%.3g cm", value);
         break;
     case kGlide:
     case kBendRange:
@@ -287,6 +299,11 @@ bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, 
 bool MembranePlugin::paramsTextToValue(clap_id id, const char* display, double* value) noexcept {
     if (id >= kParamCount) return false;
     char* end = nullptr;
+    if ((id == kShellDepth && std::strncmp(display, "open", 4) == 0) ||
+        (id == kPortSize && std::strncmp(display, "sealed", 6) == 0)) {
+        *value = 0.0;
+        return true;
+    }
     double v = std::strtod(display, &end);
     if (end == display) return false;
     if (id == kHardness) v = v > 0 ? std::log10(v) : kParams[id].min;

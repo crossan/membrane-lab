@@ -539,6 +539,155 @@ void stretchFloatStaysStable() {
     check(finite && peak < 20.0f, "stretch float hard hit stays bounded (peak m/s)", peak);
 }
 
+// Air cavity: membrane + mallet + air + port energy is conserved (lossless)
+// for a sealed and a ported cavity, on a plain head and a stiff, stretchy one.
+void cavityEnergyIsConserved() {
+    for (bool ported : {false, true}) {
+        for (bool fancy : {false, true}) {
+            auto p = smallDrum();
+            p.t60 = 0.0;
+            p.hfDamping = 0.0;
+            if (fancy) {
+                p.bendingStiffness = 0.5;
+                p.stretchModulus = 4.0 * kMylar;
+            }
+            Rig<double> rig(p);
+            membrane::CavityParams c;
+            c.volume = 0.004;
+            c.portQ = 0.0; // lossless
+            if (ported) c.portRadius = 0.02;
+            rig.drum.setCavity(c);
+            rig.drum.hitMallet(0.3, -0.2, 6.0);
+            rig.drum.step();
+            const double e0 = rig.drum.totalEnergy();
+            double worst = 0.0, air = 0.0;
+            for (int n = 0; n < 20000; ++n) {
+                rig.drum.step();
+                worst = std::max(worst, std::fabs(rig.drum.totalEnergy() - e0) / e0);
+                air = std::max(air, rig.drum.cavity().energy() / e0);
+            }
+            char name[96];
+            std::snprintf(name, sizeof name, "cavity lossless drift, %s%s", ported ? "ported" : "sealed",
+                          fancy ? ", stiff + stretch" : "");
+            check(worst < 1e-9, name, worst);
+            if (!ported && !fancy) check(air > 0.01, "the air holds a real share of the energy (peak)", air);
+        }
+    }
+}
+
+void cavityLossyEnergyNeverIncreases() {
+    auto p = smallDrum();
+    p.t60 = 0.8;
+    p.hfDamping = 0.005;
+    p.stretchModulus = kMylar;
+    Rig<double> rig(p);
+    membrane::CavityParams c;
+    c.volume = 0.004;
+    c.portRadius = 0.02;
+    c.portQ = 5.0;
+    rig.drum.setCavity(c);
+    rig.drum.hitMallet(-0.1, 0.5, 6.0);
+    rig.drum.step();
+    double prev = rig.drum.totalEnergy(), worstRise = 0.0;
+    const double e0 = prev;
+    for (int n = 0; n < 20000; ++n) {
+        rig.drum.step();
+        const double e = rig.drum.totalEnergy();
+        worstRise = std::max(worstRise, (e - prev) / e0);
+        prev = e;
+    }
+    check(worstRise <= 1e-12, "cavity lossy energy never rises (worst rise)", worstRise);
+}
+
+// A sealed cavity of stiffness K = rho_air c_air^2 / V raises the (0,1) mode
+// of a clamped head (a kettledrum). Exact theory: modes J0(kr) - J0(kR), with
+//   c^2 k^2 J0(kR) + (K / rho) * integral of the mode over the head = 0.
+// The measured rise against an open head is compared with the theory's rise,
+// which cancels the staircase edge's own small error.
+void cavityRaisesTheFundamentalLikeTheory() {
+    const double j01 = 2.404825557695773;
+    auto p = smallDrum();
+    p.t60 = 3.0;
+    membrane::CavityParams c;
+    c.volume = 0.004;
+    const double K = c.airDensity * c.soundSpeed * c.soundSpeed / c.volume;
+    const double R = p.radius, pi = 3.141592653589793;
+    auto g = [&](double k) {
+        const double x = k * R;
+        const double integral = 2.0 * pi * R * R * besselJ(1, x) / x - pi * R * R * besselJ(0, x);
+        return p.waveSpeed * p.waveSpeed * k * k * besselJ(0, x) + K / p.density * integral;
+    };
+    double lo = j01 / R, hi = 5.1356 / R; // the root lies between j01 and the first zero of J2
+    for (int i = 0; i < 200; ++i) {
+        const double m = 0.5 * (lo + hi);
+        if ((g(m) > 0) == (g(lo) > 0)) lo = m; else hi = m;
+    }
+    const double theory = 0.5 * (lo + hi) * R / j01;
+    auto pitch = [&](bool sealed) {
+        Rig<double> rig(p);
+        if (sealed) rig.drum.setCavity(c);
+        rig.head.setPickup(0.1, 0.05);
+        rig.head.strike(0.0, 0.0, 0.03);
+        std::vector<double> y(48000);
+        for (double& v : y) v = rig.drum.step();
+        return goertzelPeak(y, membrane::idealFundamental(p.radius, p.waveSpeed) * (sealed ? theory : 1.0), p.sampleRate);
+    };
+    const double open = pitch(false), sealed = pitch(true);
+    std::printf("      open %.2f Hz, sealed %.2f Hz: x%.4f, theory x%.4f\n", open, sealed, sealed / open, theory);
+    check(std::fabs((sealed / open) / theory - 1.0) < 0.01, "cavity raises (0,1) as theory says, within 1%",
+          (sealed / open) / theory - 1.0);
+}
+
+// A ported cavity behind a heavy (near rigid) head is a Helmholtz resonator:
+// f = (c / 2 pi) sqrt(S / (V L_eff)), L_eff = L + 1.7 r.
+void portMatchesHelmholtz() {
+    auto p = smallDrum();
+    p.t60 = 0.0;
+    p.density = 1e3; // tension rises with it, so the head is a stiff wall to the air
+    Rig<double> rig(p);
+    membrane::CavityParams c;
+    c.volume = 0.02;
+    c.portRadius = 0.02;
+    c.portLength = 0.01;
+    c.portQ = 0.0;
+    rig.drum.setCavity(c);
+    const double pi = 3.141592653589793, S = pi * c.portRadius * c.portRadius;
+    const double helmholtz = c.soundSpeed / (2.0 * pi) * std::sqrt(S / (c.volume * (c.portLength + 1.7 * c.portRadius)));
+    membrane::MalletParams heavy;
+    heavy.mass = 5.0;
+    rig.drum.hitMallet(0.0, 0.0, 2.0, heavy);
+    std::vector<double> v(48000);
+    for (double& x : v) { rig.drum.step(); x = rig.drum.cavity().portVelocity(); }
+    const double measured = goertzelPeak(v, 1.1 * helmholtz, p.sampleRate); // off-centre: the scan must find it
+    std::printf("      port %.2f Hz, Helmholtz %.2f Hz\n", measured, helmholtz);
+    check(std::fabs(measured / helmholtz - 1.0) < 0.02, "port rings at the Helmholtz frequency, within 2%",
+          measured / helmholtz - 1.0);
+}
+
+// Float, hard hit, a small stiff cavity and a port, with stretch: bounded.
+void cavityFloatStaysStable() {
+    auto p = smallDrum();
+    p.t60 = 0.0;
+    p.stretchModulus = 4.0 * kMylar;
+    Rig<float> rig(p);
+    membrane::CavityParams c;
+    c.volume = 0.0005; // a very stiff air spring
+    c.portRadius = 0.01;
+    c.portQ = 0.0;
+    rig.drum.setCavity(c);
+    membrane::MalletParams hard;
+    hard.stiffness = 1e10;
+    rig.drum.hitMallet(0.0, 0.0, 10.0, hard);
+    float peak = 0.0f;
+    bool finite = true;
+    for (int n = 0; n < 48000 * 4; ++n) {
+        const float y = rig.drum.step();
+        finite = finite && std::isfinite(y) && std::isfinite(rig.drum.cavity().portVelocity());
+        peak = std::max(peak, std::fabs(y));
+    }
+    check(finite && peak < 20.0f, "cavity float hard hit stays bounded (peak m/s)", peak);
+}
+
 // What the plugin relies on: after reserve(), reconfiguring (to any grid that
 // fits), hitting, changing decay and stepping never touch the heap.
 void realTimePathDoesNotAllocate() {
@@ -551,6 +700,9 @@ void realTimePathDoesNotAllocate() {
     d.reserve(membrane::CircularMembrane<float>::gridSideFor(big));
     membrane::Drum<float> drum(d);
     drum.reserve(membrane::CircularMembrane<float>::gridSideFor(big));
+    membrane::CavityParams air;
+    air.volume = 0.01;
+    air.portRadius = 0.02;
 
     auto small = smallDrum();
     small.hfDamping = 0.002;
@@ -561,6 +713,8 @@ void realTimePathDoesNotAllocate() {
     for (int round = 0; round < 3; ++round) {
         d.configure(round == 1 ? small : big);
         drum.setHead(d); // a new grid: patches on the old one are gone
+        air.volume = round == 2 ? 0.0 : 0.01;
+        drum.setCavity(air);
         drum.hitMallet(0.3, 0.1, 2.0);
         for (int n = 0; n < 2000; ++n) drum.step();
         d.setT60(0.5);
@@ -715,6 +869,11 @@ int main() {
     stretchTracksTheBulge();
     stretchRaisesThePitchLikeDuffing();
     stretchFloatStaysStable();
+    cavityEnergyIsConserved();
+    cavityLossyEnergyNeverIncreases();
+    cavityRaisesTheFundamentalLikeTheory();
+    portMatchesHelmholtz();
+    cavityFloatStaysStable();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);
     return failures ? 1 : 0;
 }

@@ -49,6 +49,9 @@ enum ParamId : uint32_t {
     kRootKey = 16,
     kGlide = 17,
     kBendRange = 18,
+    kShellDepth = 19,
+    kPortSize = 20,
+    kPortMic = 21,
     kParamCount
 };
 
@@ -91,6 +94,10 @@ inline constexpr ParamSpec kParams[kParamCount] = {
     {kRootKey, "Root Key", "Pitch", 0.0, 127.0, 60.0, Applies::Live},     // the note that sounds at Tension
     {kGlide, "Glide", "Pitch", 0.0, 2000.0, 0.0, Applies::NextHit},        // ms for a ringing head to reach a new note
     {kBendRange, "Bend Range", "Pitch", 0.0, 24.0, 2.0, Applies::Live},   // semitones at full MIDI pitch bend
+    // Air sealed under the head: volume = head area x depth. 0 = an open drum, no cavity.
+    {kShellDepth, "Shell Depth", "Body", 0.0, 100.0, 0.0, Applies::Live}, // cm
+    {kPortSize, "Port Size", "Body", 0.0, 10.0, 0.0, Applies::Live},      // radius of a hole in the shell, cm; 0 = sealed
+    {kPortMic, "Port Mic", "Body", 0.0, 100.0, 0.0, Applies::Live},       // % of the port's sound in the mix
 };
 
 class DrumEngine {
@@ -115,6 +122,7 @@ public:
         scene_ = std::make_unique<Drum<float>>(*heads_[live_]);
         scene_->reserve(maxSide);
         applyPickup();
+        applyCavity();
         gridPending_ = false;
         asleep_ = true;
     }
@@ -148,6 +156,11 @@ public:
         case kStretch:
         case kBendRange:
         case kGridBudget: updateGrid(false); break;
+        case kShellDepth: // the cavity is in the CPU budget: the grid may change too
+            updateGrid(false);
+            applyCavity();
+            break;
+        case kPortSize: applyCavity(); break;
         case kKeyTrack:
         case kRootKey: // retune at once, no glide: a setting, not a note
             if (key_ >= 0) stopGlide(keyPitch());
@@ -239,9 +252,17 @@ public:
             // While gliding, retune every kGlideChunk samples.
             const uint32_t end = gliding_ ? std::min(frames, done + kGlideChunk) : frames;
             CircularMembrane<float>& drum = live();
+            // The port's volume velocity over the head's area: on the same
+            // scale as the head's velocity.
+            const auto& air = scene_->cavity();
+            const double headArea = 3.141592653589793 * values_[kSize] * values_[kSize] * 1e-4;
+            const float portGain = static_cast<float>(values_[kPortMic] * 1e-2 * air.portArea() / headArea);
+            const bool port = portGain > 0.0f && air.on();
             for (uint32_t n = done; n < end; ++n) {
-                const float l = scene_->step() * gain;
-                const float r = drum.velocityAt(right_) * gain;
+                const float head = scene_->step();
+                const float mic = port ? portGain * static_cast<float>(air.portVelocity()) : 0.0f; // the same frame
+                const float l = (head + mic) * gain;
+                const float r = (drum.velocityAt(right_) + mic) * gain;
                 left[n] = l;
                 right[n] = r;
                 peak = std::max(peak, std::max(std::fabs(l), std::fabs(r)));
@@ -294,7 +315,8 @@ public:
     // Cells across the diameter for p: as fine as the stability limit allows,
     // but no more than effectivePointCap() points.
     int wantedCells(const MembraneParams& p) const {
-        const int cap = static_cast<int>(cellsCap(effectivePointCap(values_[kGridBudget], costPerPoint(p))));
+        const int cap = static_cast<int>(
+            cellsCap(effectivePointCap(values_[kGridBudget], costPerPoint(p, values_[kShellDepth] > 0))));
         return std::max(1, std::min(CircularMembrane<float>::cellsFor(p), cap));
     }
 
@@ -318,9 +340,11 @@ public:
 
     // Cost of a grid point relative to a plain one. Stiffness and stretch each
     // add about one more (measured on the M5 Ultra: stiff 1.8, stretch 2.0,
-    // both 2.6).
-    static double costPerPoint(const MembraneParams& p) {
-        return 1.0 + (p.bendingStiffness > 0 ? 1.0 : 0.0) + (p.stretchModulus > 0 ? 1.0 : 0.0);
+    // both 2.6). The air cavity's even push on the whole head is one more
+    // pass, about 0.3, except with stretch, whose pass it shares.
+    static double costPerPoint(const MembraneParams& p, bool cavity) {
+        const bool stretch = p.stretchModulus > 0;
+        return 1.0 + (p.bendingStiffness > 0 ? 1.0 : 0.0) + (stretch ? 1.0 : 0.0) + (cavity && !stretch ? 0.3 : 0.0);
     }
 
     // Grid points allowed for a Grid Budget of `thousands`. The budget is a
@@ -349,6 +373,7 @@ private:
         const int cells = wantedCells(gridParams());
         CircularMembrane<float>& old = live();
         if (cells == old.cells() && old.retune(p)) {
+            applyCavity(); // the head's area and coefficients moved under the air
             gridPending_ = false;
             return;
         }
@@ -364,9 +389,21 @@ private:
         if (!asleep_) next.resampleFrom(old);
         live_ = 1 - live_;
         scene_->setHead(live()); // the mallet, if any, was on the old grid
+        applyCavity();
         if (rehit) scene_->hitMallet(hit_.strike, 0.0, hit_.speed, hit_.mallet);
         applyPickup();
         gridPending_ = false;
+    }
+
+    // The air under the head, from Size, Shell Depth and Port Size. Keeps the
+    // air's motion. Allocates nothing.
+    void applyCavity() {
+        CavityParams c;
+        const double radius = values_[kSize] * 1e-2;
+        c.volume = 3.141592653589793 * radius * radius * values_[kShellDepth] * 1e-2;
+        c.portRadius = values_[kPortSize] * 1e-2;
+        c.portLength = 0.01; // a shell wall about 1 cm thick
+        scene_->setCavity(c);
     }
 
     // Left and right pickups at the same distance from the centre, spread

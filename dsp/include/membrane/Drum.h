@@ -29,6 +29,22 @@
 // so membrane + mallet + felt energy is conserved exactly when lossless, and a
 // stiff felt cannot make the scheme unstable. It is implicit in eta[n+1] only
 // through one scalar, solved with a safeguarded Newton iteration each sample.
+//
+// The air cavity (AirCavity) is the air sealed under the head: a spring on the
+// volume the head sweeps, acting on the whole head at once. Pushing the head
+// in by volume V raises the pressure by p = K V, K = rho_air c_air^2 / V0,
+// and p pushes back evenly over the head. Only motion that changes the volume
+// feels it, mostly the (0,1) mode, which it raises (as in a kettledrum). An
+// optional port is a plug of air of mass m = rho_air S L_eff in a hole of
+// area S, which the pressure pushes out: a Helmholtz resonator. With x the
+// plug's outward displacement, V = (volume the head pushed in) - S x, and
+//   p[n] = K (V[n+1] + V[n-1]) / 2,
+// the energy-conserving form for a linear spring (stable for any K), with
+// energy K (V[n]^2 + V[n-1]^2) / 4. The port loses energy to a resistance R
+// set from its Q. The cavity's patch is the whole head, so it overlaps the
+// mallet's: the two are solved together. The cavity is linear, so the mallet
+// sees it as a shift in its free compression and its compliance, and both
+// stay exact.
 
 #include "membrane/CircularMembrane.h"
 
@@ -174,15 +190,21 @@ public:
         active_ = true;
     }
 
+    // What another (linear) connection on the same head adds: the felt's
+    // compression at n+1 is free - compliance * F, and these add to both.
+    struct Load {
+        double free = 0, compliance = 0;
+    };
+
     // Between the head's beginStep() and endStep(): solve the felt force,
     // push the head, move the mallet.
-    void interact(CircularMembrane<T>& head) {
+    void interact(CircularMembrane<T>& head, Load load = {}) {
         using When = typename CircularMembrane<T>::When;
         const double forceToU = head.forceToDisplacement();
         const double forceToZ = body_.forceToPosition(k_);
-        const double compliance = forceToU * head.patchW2(patch_) + forceToZ;
+        const double compliance = forceToU * head.patchW2(patch_) + forceToZ + load.compliance;
         const double zFree = body_.next();
-        const double force = felt_.solve(zFree - head.average(patch_, When::Next), compliance);
+        const double force = felt_.solve(zFree - head.average(patch_, When::Next) + load.free, compliance);
         head.push(patch_, force, forceToU);
         body_.advance(zFree - forceToZ * force);
         // Clear of the head and moving away: the player lifts the stick.
@@ -208,6 +230,7 @@ public:
     }
 
     const MalletParams& params() const { return params_; }
+    const typename CircularMembrane<T>::Patch& patch() const { return patch_; }
 
 private:
     typename CircularMembrane<T>::Patch patch_;
@@ -216,6 +239,133 @@ private:
     MalletParams params_;
     double k_ = 0;
     bool active_ = false;
+};
+
+// The air under the head, for Drum::setCavity.
+struct CavityParams {
+    double volume = 0;          // m^3; 0 = no cavity (an open drum)
+    double portRadius = 0;      // m; 0 = sealed
+    double portLength = 0.01;   // m, the hole's depth (the shell's thickness)
+    double portQ = 10;          // how long the port rings: higher = less loss; 0 = lossless
+    double airDensity = 1.2;    // kg/m^3
+    double soundSpeed = 343;    // m/s
+};
+
+// Air sealed under the head, with an optional port. See the notes at the top.
+template <typename T>
+class AirCavity {
+public:
+    using Patch = typename CircularMembrane<T>::Patch;
+    using When = typename CircularMembrane<T>::When;
+    using Load = typename Mallet<T>::Load;
+
+    bool on() const { return params_.volume > 0; }
+
+    // New settings, keeping the port's motion. Call attach() after.
+    void setParams(const CavityParams& c) {
+        if (!(c.volume >= 0) || !(c.portRadius >= 0) || !(c.portLength >= 0) || !(c.portQ >= 0) ||
+            !(c.airDensity > 0) || !(c.soundSpeed > 0))
+            throw std::invalid_argument("invalid cavity parameters");
+        params_ = c;
+        if (!on()) { x_ = xPrev_ = 0; return; }
+        constexpr double pi = 3.141592653589793;
+        stiffness_ = c.airDensity * c.soundSpeed * c.soundSpeed / c.volume;
+        portArea_ = pi * c.portRadius * c.portRadius;
+        // Each end of the hole carries some air with it: about 0.85 radius (flanged).
+        const double effective = c.portLength + 1.7 * c.portRadius;
+        portMass_ = portArea_ > 0 ? c.airDensity * portArea_ * effective : 0.0;
+        const double helmholtz = portArea_ > 0 ? c.soundSpeed * std::sqrt(portArea_ / (c.volume * effective)) : 0.0;
+        portLoss_ = portArea_ > 0 && c.portQ > 0 ? portMass_ * helmholtz / c.portQ : 0.0;
+        if (portArea_ == 0) x_ = xPrev_ = 0;
+    }
+    const CavityParams& params() const { return params_; }
+
+    // Join the cavity to a head (again, after a new grid): read the volume it
+    // holds now. The port carries on.
+    void attach(CircularMembrane<T>& head) {
+        head.setVolumeTracking(on());
+        if (!on()) return;
+        head.makeWholePatch(whole_);
+        k_ = head.timeStep();
+        area_ = head.interiorArea();
+        volume_ = area_ * head.average(whole_, When::Now) - portArea_ * x_;
+        volumePrev_ = area_ * head.average(whole_, When::Before) - portArea_ * xPrev_;
+    }
+
+    // After the head's beginStep(), before the mallet: the cavity's response.
+    void prepare(CircularMembrane<T>& head) {
+        forceToU_ = head.forceToDisplacement();
+        // Port at n+1 with no pressure, and per pascal.
+        if (portMass_ > 0) {
+            const double a = portMass_ / (k_ * k_), r = portLoss_ / (2.0 * k_);
+            xFree_ = (a * (2.0 * x_ - xPrev_) + r * xPrev_) / (a + r);
+            xPerPa_ = portArea_ / (a + r);
+        } else {
+            xFree_ = xPerPa_ = 0.0;
+        }
+        // V[n+1] falls by `compliance_` per pascal: the head gives (a force of
+        // p times the area over the whole head) and the port gives.
+        compliance_ = area_ * area_ * forceToU_ * head.patchW2(whole_) + portArea_ * xPerPa_;
+        gain_ = 0.5 * stiffness_ / (1.0 + 0.5 * stiffness_ * compliance_);
+    }
+
+    // The cavity as the mallet on `patch` sees it, for a joint solve: a
+    // force F on the patch moves the head's volume, so the pressure becomes
+    // p0 + dp F, and the pressure moves the patch back.
+    Load loadOn(const CircularMembrane<T>& head, const Patch& patch) const {
+        const double cross = forceToU_ * head.crossW2(patch, whole_); // patch average per newton on the other
+        const double p0 = pressureNow(head);
+        const double dp = gain_ * area_ * cross;                       // pressure per newton of mallet force
+        // The patch's average at n+1 gains -cross * area * p.
+        return {cross * area_ * p0, -cross * area_ * dp};
+    }
+
+    // Solve the pressure, push the head, move the port.
+    void interact(CircularMembrane<T>& head) {
+        const double p = pressureNow(head);
+        head.push(whole_, -area_ * p, forceToU_);
+        const double xNext = xFree_ + xPerPa_ * p;
+        xPrev_ = x_;
+        x_ = xNext;
+        volumePrev_ = volume_;
+        volume_ = area_ * head.average(whole_, When::Next) - portArea_ * x_; // = free - compliance p
+        pressure_ = p;
+    }
+
+    // Air and port energy, on the membrane's energy() time grid (n - 1/2).
+    double energy() const {
+        if (!on()) return 0.0;
+        const double v = (x_ - xPrev_) / k_;
+        return 0.25 * stiffness_ * (volume_ * volume_ + volumePrev_ * volumePrev_) + 0.5 * portMass_ * v * v;
+    }
+
+    double pressure() const { return pressure_; }                // Pa, the last step's
+    double portVelocity() const { return k_ > 0 ? (x_ - xPrev_) / k_ : 0.0; } // m/s, outward
+    double portArea() const { return portArea_; }
+
+    // Silence: air at rest.
+    void reset() {
+        x_ = xPrev_ = volume_ = volumePrev_ = pressure_ = 0.0;
+    }
+
+private:
+    double freeVolume(const CircularMembrane<T>& head) const {
+        return area_ * head.average(whole_, When::Next) - portArea_ * xFree_;
+    }
+    // p = K (V[n+1] + V[n-1]) / 2 with V[n+1] = free - compliance p.
+    double pressureNow(const CircularMembrane<T>& head) const {
+        return gain_ * (freeVolume(head) + volumePrev_);
+    }
+
+    CavityParams params_;
+    Patch whole_;
+    double stiffness_ = 0, portArea_ = 0, portMass_ = 0, portLoss_ = 0;
+    double k_ = 0, area_ = 0;
+    double x_ = 0, xPrev_ = 0;               // port plug, outward, at n and n-1 (m)
+    double volume_ = 0, volumePrev_ = 0;     // V at n and n-1 (m^3)
+    double pressure_ = 0;
+    // This step's response.
+    double forceToU_ = 0, xFree_ = 0, xPerPa_ = 0, compliance_ = 0, gain_ = 0;
 };
 
 // The scene: a membrane and what is attached to it. The membrane is not owned,
@@ -232,9 +382,22 @@ public:
     // Attach to another membrane, such as one with a new grid that has taken
     // over the vibration. Patches belong to a grid, so the mallet is dropped.
     void setHead(CircularMembrane<T>& head) {
+        head_->setVolumeTracking(false);
         head_ = &head;
         mallet_.clear();
+        cavity_.attach(head);
     }
+
+    // Air under the head (volume 0: none). Applies at once, to a ringing head too.
+    void setCavity(const CavityParams& c) {
+        cavity_.setParams(c);
+        cavity_.attach(*head_);
+    }
+    const AirCavity<T>& cavity() const { return cavity_; }
+
+    // After head().retune(): the head's area and coefficients changed under
+    // the cavity, so it reads the head again.
+    void headRetuned() { cavity_.attach(*head_); }
 
     CircularMembrane<T>& head() { return *head_; }
     const CircularMembrane<T>& head() const { return *head_; }
@@ -246,7 +409,13 @@ public:
     // Advance one sample. Returns the membrane velocity at the pickup, in m/s.
     T step() {
         head_->beginStep();
-        if (mallet_.active()) mallet_.interact(*head_);
+        if (cavity_.on()) {
+            cavity_.prepare(*head_);
+            if (mallet_.active()) mallet_.interact(*head_, cavity_.loadOn(*head_, mallet_.patch()));
+            cavity_.interact(*head_);
+        } else if (mallet_.active()) {
+            mallet_.interact(*head_);
+        }
         return head_->endStep();
     }
 
@@ -254,10 +423,13 @@ public:
     void reset() {
         head_->reset();
         mallet_.clear();
+        cavity_.reset();
     }
 
     // Membrane (its energy() is per unit density) plus mallet, in joules.
-    double totalEnergy() const { return head_->params().density * head_->energy() + mallet_.energy(); }
+    double totalEnergy() const {
+        return head_->params().density * head_->energy() + mallet_.energy() + cavity_.energy();
+    }
     double malletEnergy() const { return mallet_.energy(); }
     bool malletInContact() const { return mallet_.inContact(); }
     bool malletActive() const { return mallet_.active(); }
@@ -265,6 +437,7 @@ public:
 private:
     CircularMembrane<T>* head_;
     Mallet<T> mallet_;
+    AirCavity<T> cavity_;
 };
 
 } // namespace membrane

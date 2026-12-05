@@ -35,6 +35,8 @@ void usage() {
         "  --stiffness K      bending stiffness kappa, m^2/s (default 0; a 0.19 mm Mylar head is about 0.1)\n"
         "  --stretch X        tension rises as the head bulges: X times a Mylar head's (default 0 = none)\n"
         "  --stretch-limit L  the most stretch can add to c^2, as a fraction (default 1: pitch up to x1.41)\n"
+        "  --shell D          seal air under the head in a shell D metres deep (default 0 = open)\n"
+        "  --port R           a port of radius R metres in the shell (default 0 = sealed)\n"
         "  --pickup X Y       pickup position, units of radius (default 0.3 0.2)\n"
         "  --seconds S        length (default 3)\n"
         "  --rate HZ          sample rate (default 48000)\n"
@@ -50,6 +52,7 @@ int main(int argc, char** argv) {
     double sx = 0.4, sy = 0.0, px = 0.3, py = 0.2, width = -1.0, seconds = 3.0;
     double malletSpeed = 0.0; // 0 = velocity bump
     membrane::MalletParams mallet;
+    double shell = 0.0, port = 0.0;
 
     for (int a = 1; a < argc; ++a) {
         auto arg = [&](int ahead = 1) -> const char* {
@@ -72,6 +75,8 @@ int main(int argc, char** argv) {
         else if (k == "--stiffness") { p.bendingStiffness = std::atof(arg()); a += 1; }
         else if (k == "--stretch") { p.stretchModulus = std::atof(arg()) * membrane::kMylarStretchModulus; a += 1; }
         else if (k == "--stretch-limit") { p.stretchLimit = std::atof(arg()); a += 1; }
+        else if (k == "--shell") { shell = std::atof(arg()); a += 1; }
+        else if (k == "--port") { port = std::atof(arg()); a += 1; }
         else if (k == "--density") { p.density = std::atof(arg()); a += 1; }
         else if (k == "--seconds") { seconds = std::atof(arg()); a += 1; }
         else if (k == "--rate") { p.sampleRate = std::atof(arg()); a += 1; }
@@ -82,6 +87,12 @@ int main(int argc, char** argv) {
     membrane::CircularMembrane<float> head(p);
     head.setPickup(px, py);
     membrane::Drum<float> drum(head);
+    if (shell > 0.0) {
+        membrane::CavityParams c;
+        c.volume = 3.141592653589793 * p.radius * p.radius * shell;
+        c.portRadius = port;
+        drum.setCavity(c);
+    }
     if (malletSpeed > 0.0) {
         if (width > 0.0) mallet.width = width;
         drum.hitMallet(sx, sy, malletSpeed, mallet);

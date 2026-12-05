@@ -41,6 +41,9 @@ downloads.
 | Root Key | MIDI note 0–127 | 60 (C3) | at once |
 | Glide | 0–2000 ms | 0 | next note |
 | Bend Range | 0–24 semitones | 2 | at once |
+| Shell Depth | 0 (open) – 100 cm | open | at once |
+| Port Size | 0 (sealed) – 10 cm radius | sealed | at once |
+| Port Mic | 0–100% | 0% | at once |
 
 "At once" applies even while the head rings, so Size and Tension bend the
 pitch of a ringing drum, as pressing on a real head does. When the grid can
@@ -87,6 +90,19 @@ A setting that changes the grid at the same sample as a note, before the
 hit has sounded, is applied first and the hit made on the new grid (this is
 how MPE tuning arrives). Later in the hit it waits for the mallet to leave.
 
+**Body.** Shell Depth seals air under the head, in a shell of that depth
+(the volume follows Size). The air is a spring on the volume the head sweeps,
+so it raises the modes that change the volume, mostly the fundamental: a 15 cm
+head goes from 254 Hz open to 297 Hz with a 40 cm shell and 388 Hz with a 10 cm
+one, as in a kettledrum. Port Size cuts a hole in the shell (1 cm wall):
+the air in it bounces on the cavity's spring, a Helmholtz resonator, which
+gives the drum a low "boom" below the head's own pitch (76 Hz for a 15 cm
+head, 30 cm shell, 4 cm port). Port Mic mixes the port's own sound into
+both channels (its volume velocity over the head's area, so on the same scale
+as the head); at 100% it adds about 8 dB at the boom. The cavity costs about
+0.3 of a point per point without Stretch (nothing extra with it), which the
+Grid Budget counts.
+
 **Stretch** makes the tension rise as the head bulges, so a hard hit starts
 sharp and glides down as it decays, and a soft hit hardly bends. The knob is
 cubic: 21.5% is a real Mylar head, where only a slack head hit hard bends
@@ -100,7 +116,8 @@ the grid.
 **Grid Budget** caps the CPU, not just the grid. It counts points at 48 kHz.
 At higher sample rates it allows proportionally fewer. Stiffness and Stretch
 each add about one plain point's cost per point, so with one of them it
-allows half as many points, and with both a third. Past the cap the grid gets
+allows half as many points, and with both a third. A shell without Stretch
+adds 0.3. Past the cap the grid gets
 coarser, which loses some high-frequency detail. Measured on the M5 Ultra,
 one performance core:
 

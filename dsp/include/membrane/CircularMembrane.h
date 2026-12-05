@@ -304,10 +304,13 @@ public:
     // never have more points than the grid), so placing one allocates nothing.
     // Valid for this grid (and after retune(), which keeps it), not after
     // configure().
+    // A whole-head patch (makeWholePatch) has no list: every point inside,
+    // each with weight 1 / interiorPoints().
     struct Patch {
         std::vector<std::size_t> idx;
         std::vector<double> w;
         double sumW2 = 0; // sum of w^2
+        bool whole = false;
 
         void reserve(std::size_t points) {
             idx.reserve(points);
@@ -317,9 +320,29 @@ public:
             idx.clear();
             w.clear();
             sumW2 = 0;
+            whole = false;
         }
-        bool empty() const { return idx.empty(); }
+        bool empty() const { return idx.empty() && !whole; }
     };
+
+    // The whole head, equally weighted: its average is the volume the head
+    // sweeps divided by interiorArea(), and a force on it is a pressure times
+    // that area. For air (Drum.h). average(When::Next) on it needs
+    // setVolumeTracking(true). Allocates nothing.
+    void makeWholePatch(Patch& s) const {
+        s.clear();
+        if (interior_ == 0) return;
+        s.whole = true;
+        s.sumW2 = 1.0 / static_cast<double>(interior_);
+    }
+
+    // Area the grid's interior points stand for, m^2: interiorPoints() h^2.
+    double interiorArea() const { return static_cast<double>(interior_) * h_ * h_; }
+
+    // Keep the sum of u[n+1] up to date through each step (one more pass over
+    // the grid), so the whole-head average is cheap to read between
+    // beginStep() and endStep(). Kept through configure() and retune().
+    void setVolumeTracking(bool on) { trackVolume_ = on; }
 
     // A raised-cosine patch `width` metres across, centred at x, y in units of
     // the radius. Narrower than the grid, it is the nearest point. On a drum
@@ -383,10 +406,16 @@ public:
     // Weighted average displacement over a patch, <J, u>.
     double average(const Patch& s, When when) const {
         const std::vector<T>& g = when == When::Now ? u_ : when == When::Before ? u1_ : u2_;
+        if (s.whole) {
+            if (interior_ == 0) return 0.0;
+            double sum = when == When::Next ? nextSum_ : interiorSum(g);
+            if (when == When::Next && stretchOn_) sum += sav_.coeff * gamma_ * lapSum_;
+            return sum / static_cast<double>(interior_);
+        }
         double a = 0.0;
         for (std::size_t l = 0; l < s.idx.size(); ++l) a += s.w[l] * static_cast<double>(g[s.idx[l]]);
         // u[n+1] still to receive the stretch force, applied in endStep().
-        if (when == When::Next && stretchOn_) a += sav_.coeff * gamma_ * lapAverage(s);
+        if (when == When::Next && stretchOn_) a += sav_.coeff * gamma_ * lapAverage(s) + pendingEven_; // weights sum to 1
         return a;
     }
 
@@ -394,10 +423,24 @@ public:
     // the head gives a little (a push also raises the tension that resists
     // it), so less than sumW2. The patch's compliance is
     // forceToDisplacement() * patchW2().
-    double patchW2(const Patch& s) const {
-        if (!stretchOn_) return s.sumW2;
-        const double jq = lapAverage(s);
-        return s.sumW2 - 0.25 * sav_.c * h_ * h_ * gamma_ * gamma_ * jq * jq / sav_.d;
+    double patchW2(const Patch& s) const { return crossW2(s, s); }
+
+    // sum wa wb of two patches, as a force on b moves the average over a:
+    // a's average moves by forceToDisplacement() * crossW2(a, b) per newton
+    // on b. With Stretch, less: the push also raises the tension. For
+    // connections that must be solved together.
+    double crossW2(const Patch& a, const Patch& b) const {
+        double ab;
+        if (&a == &b) ab = a.sumW2;
+        else if (a.whole || b.whole) ab = interior_ ? 1.0 / static_cast<double>(interior_) : 0.0; // weights sum to 1
+        else {
+            ab = 0.0;
+            for (std::size_t i = 0; i < a.idx.size(); ++i)
+                for (std::size_t j = 0; j < b.idx.size(); ++j)
+                    if (a.idx[i] == b.idx[j]) ab += a.w[i] * b.w[j];
+        }
+        if (!stretchOn_) return ab;
+        return ab - 0.25 * sav_.c * h_ * h_ * gamma_ * gamma_ * lapAverage(a) * lapAverage(b) / sav_.d;
     }
 
     // How far u[n+1] moves, per unit weight, for a force of 1 N on a patch:
@@ -410,8 +453,20 @@ public:
     // head the same way as strike()) spread over a patch to u[n+1].
     // `forceToU` is forceToDisplacement(), passed in so a solver can reuse it.
     void push(const Patch& s, double force, double forceToU) {
-        for (std::size_t l = 0; l < s.idx.size(); ++l)
-            u2_[s.idx[l]] += static_cast<T>(forceToU * s.w[l] * force);
+        if (s.whole && stretchOn_) { // added in finishStretch(), in the pass it makes anyway
+            if (interior_ == 0) return;
+            pendingEven_ += forceToU * force / static_cast<double>(interior_);
+        } else if (s.whole) {
+            if (interior_ == 0) return;
+            const T d = static_cast<T>(forceToU * force / static_cast<double>(interior_));
+            T* __restrict out = u2_.data();
+            for (std::size_t j = 1; j + 1 < n_; ++j)
+                for (std::size_t i = j * n_ + rowBegin_[j], end = j * n_ + rowEnd_[j]; i < end; ++i) out[i] += d;
+        } else {
+            for (std::size_t l = 0; l < s.idx.size(); ++l)
+                u2_[s.idx[l]] += static_cast<T>(forceToU * s.w[l] * force);
+        }
+        nextSum_ += forceToU * force; // weights sum to 1
         if (stretchOn_) { // the push changes <g, u[n+1]>, so the stretch force too
             const double dg = h_ * h_ * gamma_ * forceToU * force * lapAverage(s);
             const double dc = -0.25 * sav_.c * dg / sav_.d;
@@ -548,6 +603,7 @@ public:
         std::fill(u1_.begin(), u1_.end(), T(0));
         std::fill(u2_.begin(), u2_.end(), T(0));
         psi_ = 0.0;
+        pendingEven_ = 0.0;
     }
 
     std::size_t gridSize() const { return n_; }
@@ -578,6 +634,24 @@ private:
         limit_ = params_.stretchLimit * params_.waveSpeed * params_.waveSpeed;
         gamma_ = -std::sqrt(2.0 * beta_) / (h_ * h_); // g = gamma L(u), at rest; prepareStretch() updates it
         stretchOn_ = beta_ > 0.0;
+    }
+
+    // Sum of a grid over the points inside: each row in T, in any order (so it
+    // vectorises), rows added in double.
+    double interiorSum(const std::vector<T>& g) const {
+        const T* __restrict p = g.data();
+        double sum = 0.0;
+        for (std::size_t j = 1; j + 1 < n_; ++j) {
+            T row = 0;
+            {
+#if defined(__clang__)
+#pragma clang fp reassociate(on)
+#endif
+                for (std::size_t i = j * n_ + rowBegin_[j], end = j * n_ + rowEnd_[j]; i < end; ++i) row += p[i];
+            }
+            sum += static_cast<double>(row);
+        }
+        return sum;
     }
 
     // S for one grid: the sum over every edge of the squared difference.
@@ -624,6 +698,7 @@ private:
 
     // sum w L(u[n]) over a patch: <J, g> / gamma.
     double lapAverage(const Patch& s) const {
+        if (s.whole) return interior_ ? lapSum_ / static_cast<double>(interior_) : 0.0;
         double a = 0.0;
         for (std::size_t l = 0; l < s.idx.size(); ++l) a += s.w[l] * static_cast<double>(lapU_[s.idx[l]]);
         return a;
@@ -636,7 +711,7 @@ private:
     // with c = k^2 / (1 + sigma0 k), solved exactly for coeff.
     void prepareStretch() {
         const std::size_t n = n_;
-        double qq = 0.0, qu = 0.0, qu1 = 0.0, qu0 = 0.0;
+        double qq = 0.0, qu = 0.0, qu1 = 0.0, qu0 = 0.0, lsum = 0.0;
         const T* __restrict lq = lapU_.data();
         const T* __restrict un = u2_.data();
         const T* __restrict u1 = u1_.data();
@@ -644,7 +719,7 @@ private:
         for (std::size_t j = 1; j + 1 < n; ++j) {
             const std::size_t row = j * n;
             // Each row in T, in any order, so it vectorises; rows add up in double.
-            T rqq = 0, rqu = 0, rqu1 = 0, rqu0 = 0;
+            T rqq = 0, rqu = 0, rqu1 = 0, rqu0 = 0, rq = 0;
             {
 #if defined(__clang__)
 #pragma clang fp reassociate(on)
@@ -655,13 +730,16 @@ private:
                     rqu += q * un[i];
                     rqu1 += q * u1[i];
                     rqu0 += q * u0[i];
+                    rq += q;
                 }
             }
             qq += static_cast<double>(rqq);
             qu += static_cast<double>(rqu);
             qu1 += static_cast<double>(rqu1);
             qu0 += static_cast<double>(rqu0);
+            lsum += static_cast<double>(rq);
         }
+        lapSum_ = lsum;
         // S at n is -<u, L(u)> (u is zero outside the drum: summation by parts).
         gamma_ = gammaAt(-qu0);
         const double area = h_ * h_;
@@ -677,14 +755,15 @@ private:
     // Add the stretch force and advance psi to n + 1/2.
     void finishStretch() {
         const std::size_t n = n_;
-        const T a = static_cast<T>(sav_.coeff * gamma_);
+        const T a = static_cast<T>(sav_.coeff * gamma_), even = static_cast<T>(pendingEven_);
         T* __restrict out = u2_.data();
         const T* __restrict q = lapU_.data();
         for (std::size_t j = 1; j + 1 < n; ++j) {
             const std::size_t row = j * n;
             const std::size_t end = rowEnd_[j];
-            for (std::size_t i = rowBegin_[j]; i < end; ++i) out[row + i] += a * q[row + i];
+            for (std::size_t i = rowBegin_[j]; i < end; ++i) out[row + i] += a * q[row + i] + even;
         }
+        pendingEven_ = 0.0;
         psi_ += 0.5 * (sav_.gNext - sav_.gu1);
     }
 
@@ -705,7 +784,15 @@ private:
     }
 
     // StoreLap: also keep L(u[n]) in lapU_ (for Stretch, when not Stiff).
+    // Sum: also add up u[n+1] inside into nextSum_ (volume tracking), each
+    // row in any order so the loop still vectorises.
     template <bool HfDamping, bool Stiff, bool StoreLap>
+    void updateGrid() {
+        if (trackVolume_) updateGrid<HfDamping, Stiff, StoreLap, true>();
+        else updateGrid<HfDamping, Stiff, StoreLap, false>();
+    }
+
+    template <bool HfDamping, bool Stiff, bool StoreLap, bool Sum>
     void updateGrid() {
         const std::size_t n = n_;
         const T l2 = lambda2_, s1 = s1_, pc = prevCoeff_, inv = invDenom_, mu2 = mu2_;
@@ -715,11 +802,7 @@ private:
         const T* __restrict u1 = u1_.data();
         T* __restrict out = u2_.data();
 
-        for (std::size_t j = 1; j + 1 < n; ++j) {
-            const std::size_t row = j * n;
-            const std::size_t end = rowEnd_[j];
-            for (std::size_t i = rowBegin_[j]; i < end; ++i) {
-                const std::size_t c = row + i;
+        auto point = [&](std::size_t c) {
                 T lap, next;
                 if constexpr (Stiff) {
                     lap = lu[c];
@@ -734,9 +817,30 @@ private:
                     const T lap1 = u1[c - 1] + u1[c + 1] + u1[c - n] + u1[c + n] - T(4) * u1[c];
                     next += s1 * (lap - lap1);
                 }
-                out[c] = next * inv;
+                return next * inv;
+        };
+        double total = 0.0;
+        for (std::size_t j = 1; j + 1 < n; ++j) {
+            const std::size_t row = j * n;
+            const std::size_t begin = row + rowBegin_[j], end = row + rowEnd_[j];
+            if constexpr (Sum) {
+                T rowSum = 0;
+                {
+#if defined(__clang__)
+#pragma clang fp reassociate(on)
+#endif
+                    for (std::size_t c = begin; c < end; ++c) {
+                        const T v = point(c);
+                        out[c] = v;
+                        rowSum += v;
+                    }
+                }
+                total += static_cast<double>(rowSum);
+            } else {
+                for (std::size_t c = begin; c < end; ++c) out[c] = point(c);
             }
         }
+        if constexpr (Sum) nextSum_ = total;
     }
 
     T pickupVelocity() const { return velocityAt(pickup_); }
@@ -750,6 +854,10 @@ private:
     // and the scalars of the step in progress.
     double beta_ = 0, limit_ = 1, gamma_ = 0, psi_ = 0;
     bool stretchOn_ = false;
+    // Volume tracking: sum of u[n+1] inside, kept through pushes; sum of L(u[n]).
+    bool trackVolume_ = false;
+    double nextSum_ = 0, lapSum_ = 0;
+    double pendingEven_ = 0; // an even push on the whole head, still to add (with Stretch)
     struct StretchStep {
         double c = 0, d = 1, gg = 0, gu1 = 0, coeff = 0, gNext = 0;
     } sav_;

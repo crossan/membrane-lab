@@ -41,6 +41,8 @@ cmake --build build --target install-clap     # the plugin, into ~/Library/Audio
 ./build/membrane-render --out plate.wav --stiffness 2 --hf 0      # very stiff head: stretched, bell-like partials
 ./build/membrane-render --out boing.wav --speed 60 --stretch 100 --mallet 10 --mallet-mass 0.03 --strike 0 0
                                                                    # very stretchy head: starts sharp, glides down
+./build/membrane-render --out kick.wav --radius 0.2 --speed 60 --shell 0.35 --port 0.05 --mallet 6 --mallet-mass 0.04 --strike 0 0 --t60 0.6
+                                                                   # sealed shell with a port
 ./build/membrane-render --help
 ```
 
@@ -92,6 +94,13 @@ equation with two loss terms and optional bending stiffness (Bilbao,
   solve per sample, no cost per grid point), so a stiff felt cannot make the
   scheme unstable. A force needs the head's mass, so `MembraneParams` has a
   `density` (default 0.26 kg/m², about a 0.19 mm Mylar head).
+- `Drum::setCavity()` (`Drum.h`) seals air under the head: a spring on the
+  volume the head sweeps, `p = ρc²/V₀ · V`, pressing evenly on the whole
+  head. Only motion that changes the volume feels it, mostly the (0,1)
+  mode, which rises as in a kettledrum. An optional port is a plug of air
+  that the pressure pushes in and out of a hole in the shell (a Helmholtz
+  resonator, with a loss set by its Q); `cavity().portVelocity()` is its
+  sound. Energy-conserving, like the mallet.
 - Objects and connections (`Drum.h`): the mallet is a `PointMass` joined to a
   patch of the membrane by a `HertzContact`. `Drum` is the scene. Each sample
   the membrane writes its next step without external forces
@@ -115,7 +124,10 @@ With tension modulation (stretch), they check energy (struck and with the
 mallet, plain and stiff), that loss only removes it, that the scheme's stretch
 energy stays equal to the head's real bulge (even on a slack head hit 240
 times past the limit), the pitch rise of a large (0,1) mode against the
-Duffing oscillator, and float stability under a very hard hit.
+Duffing oscillator, and float stability under a very hard hit. With the air
+cavity, they check energy (sealed and ported, plain and stiff with stretch),
+that loss only removes it, the (0,1) rise against exact theory, the port
+against Helmholtz behind a near-rigid head, and float stability.
 
 ## Phase 1 to-do
 
@@ -168,7 +180,7 @@ a GUI.
 - [x] Refactor the mallet into objects and connections (`Drum.h`: `PointMass`, `HertzContact`, `Mallet`, `Drum`); the membrane keeps only its own physics plus patches and a split step. Float output is byte-identical: the render tool and a 3 s scripted engine run with hits, sweeps, grid swaps, pending grid changes and a choke, at 48 and 96 kHz. Double builds differ in the last bits (≤ 1e-11 of peak) only because clang fuses multiply-adds differently once the code moved between functions. With `-ffp-contract=off` or at `-O0` they are bit-identical too, so the arithmetic as written is unchanged.
 - [x] Stretch (tension modulation): tension rises with how far the head is bulged, so hard hits start sharp and glide down. SAV form: one exact scalar solve per sample, energy conserved to 1e-13, and the stretch energy tracks the real bulge within 0.01%. The pitch rise of a large (0,1) mode is within 1.2% of the Duffing prediction. A slack head hit hard would raise c² 200-fold, so the rise levels off (tanh) at `stretchLimit · c²`, and the grid is built for that wave speed. The scheme stays stable without that headroom, but past it the stretch drains away into the grid's highest modes. Plugin: Stretch (parameter 15), cubic, 0 = none, 21.5% ≈ a real Mylar head (on a slack head hit hard, 1.5% sharp at the start), 100% = 100× that (up to √2 sharp, gliding down over about 0.4 s). Cost: about twice a plain point, but the headroom halves the points, so CPU is about unchanged. Off, the output is byte-identical to before.
 - [x] Note pitch → tension, single voice: Key Tracking (0–100%, default 0 so Drum Machine pads are unchanged), Root Key, Glide and Bend Range (parameters 16–19), plus MIDI pitch bend and CLAP tuning expressions (MPE). A note on a ringing head retunes the ring: at once, or sliding over Glide. An octave up measures 1.993×, a 200 ms glide to a fifth arrives within 1%, and bends and tuning are within 1%. During a glide the grid holds the highest pitch on the way and the head is retuned every 32 samples, so it costs no more CPU. A change at the same sample as a hit, before it sounds, now gets the hit made on the new grid (MPE tuning arrives just after its note). With no keys sent, output is byte-identical to before, except where a setting changed the grid at the same sample as a hit (a 3 s scripted run with sweeps, swaps and chokes is identical once settings come before the notes).
-- [ ] Air cavity: the air under the head acts as a spring on its average displacement, which raises the lowest mode as in a kettledrum. Then a port, for a boom like a kick drum.
+- [x] Air cavity: the air under the head is a spring on the volume the head sweeps (`AirCavity` in `Drum.h`, a whole-head patch), with an optional port (a Helmholtz plug of air). Energy-conserving linear form, one exact scalar per sample, energy conserved to 5e-14 with a mallet, stiffness, stretch and a port. The mallet's patch overlaps the cavity's, so the two are solved together: the cavity is linear, so the mallet sees it as a shift in its free compression and compliance, and both stay exact. The (0,1) rise matches exact kettledrum theory (modes J0(kr) − J0(kR)) to 0.4%; a port behind a near-rigid head rings within 0.01% of Helmholtz. A real head is not rigid, so in the drum the "boom" mode sits below Helmholtz (76 Hz against 95 for a 15 cm head, 30 cm shell, 4 cm port). Plugin: Shell Depth (0 = open), Port Size, Port Mic (parameters 20–22). Cost: the volume sum is folded into the update loop (almost free); the even push on the whole head shares the stretch pass, or is one more pass (about 0.3 of a plain point, counted in the Grid Budget). Off, the output is byte-identical to before.
 - [ ] Marble on the head: gravity and a Hertz contact. The slope of the head under it pushes it sideways, so it wanders and can fall off the rim. A moving contact needs a smooth way of spreading force over nearby grid points.
 - [ ] Voice-coil actuator: a cone mass on a preloaded spring, driven by sidechain audio and touching the head through a contact. With little preload it leaves the head and slaps back; with more it stays on and drives the head. Needs a sidechain audio input.
 - [ ] Bow: friction that depends on the bow's speed relative to the head under it, solved per sample like the mallet. Pressure and speed suit MPE pressure.
