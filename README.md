@@ -39,6 +39,8 @@ cmake --build build --target install-clap     # the plugin, into ~/Library/Audio
 ./build/membrane-render --out soft.wav --mallet 0.5                # felt mallet at 0.5 m/s
 ./build/membrane-render --out hard.wav --mallet 5                  # same mallet at 5 m/s: brighter
 ./build/membrane-render --out plate.wav --stiffness 2 --hf 0      # very stiff head: stretched, bell-like partials
+./build/membrane-render --out boing.wav --speed 60 --stretch 100 --mallet 10 --mallet-mass 0.03 --strike 0 0
+                                                                   # very stretchy head: starts sharp, glides down
 ./build/membrane-render --help
 ```
 
@@ -72,6 +74,17 @@ equation with two loss terms and optional bending stiffness (Bilbao,
   0.28, and these raise the two lowest modes by under 2.5%. The edge is clamped
   for bending too (the head cannot pivot about the rim). Stiffness coarsens
   the grid the sample rate allows, so the staircase edge reads a little flatter.
+- `stretchModulus` (m²/s²) adds tension modulation: a head that bulges grows
+  in area, and its tension with it, so hard hits start sharp and glide down
+  as they decay. Averaged over the head this adds `βS` to c², with S the
+  integral of |∇u|² and `β = stretchModulus / (4·area)`;
+  `kMylarStretchModulus` (about 5.2e6, from `stretchModulusOf(E, ν, ρ)`) is a
+  real Mylar head. The rise levels off at `stretchLimit · c²` (default 1, so
+  the pitch can rise up to √2 times): `c² = c0² + L·tanh(βS/L)`. It uses a
+  scalar auxiliary variable (SAV, Bilbao and Ducceschi), so it is one more
+  scalar, solved exactly each step, and two more passes over the grid, and it
+  conserves energy. The grid is built for the highest wave speed,
+  `c0·√(1 + stretchLimit)`, which is what keeps it accurate as well as stable.
 - `Drum::hitMallet()` (`Drum.h`) hits it with a felt mallet instead: a mass
   on a nonlinear (Hertz) spring, `F = K·compression^α`, spread over a small contact patch.
   The felt stiffens as it compresses, so harder hits are shorter and brighter.
@@ -98,6 +111,11 @@ brighter than a 0.5 m/s one, and that a very hard hit in float stays bounded.
 With stiffness, they check energy (with and without the mallet), float
 stability, and the two lowest axisymmetric modes against clamped stiff-membrane
 theory (Bessel J and I solutions) at 192 kHz, including the stretch between them.
+With tension modulation (stretch), they check energy (struck and with the
+mallet, plain and stiff), that loss only removes it, that the scheme's stretch
+energy stays equal to the head's real bulge (even on a slack head hit 240
+times past the limit), the pitch rise of a large (0,1) mode against the
+Duffing oscillator, and float stability under a very hard hit.
 
 ## Phase 1 to-do
 
@@ -148,7 +166,7 @@ a GUI.
 
 - [x] Stereo: two pickups, Pickup Spread apart and centred on Pickup Angle (parameter 14). Spread 0 is exact mono. Pickups mirrored about the strike line hear the same thing (within 6e-5), because the hit is symmetric about it. The default angle is now 90° with a 60° spread: left and right within 0.8 dB, correlation 0.42, peak −6.8 dBFS. Reading the second pickup costs one bilinear read per sample.
 - [x] Refactor the mallet into objects and connections (`Drum.h`: `PointMass`, `HertzContact`, `Mallet`, `Drum`); the membrane keeps only its own physics plus patches and a split step. Float output is byte-identical: the render tool and a 3 s scripted engine run with hits, sweeps, grid swaps, pending grid changes and a choke, at 48 and 96 kHz. Double builds differ in the last bits (≤ 1e-11 of peak) only because clang fuses multiply-adds differently once the code moved between functions. With `-ffp-contract=off` or at `-O0` they are bit-identical too, so the arithmetic as written is unchanged.
-- [ ] Stretch (tension modulation): tension rises with how far the head is stretched, so hard hits start sharp and glide down. From none up to about what a Mylar head gives. Tension is one number for the whole head, so the energy-conserving form needs only a scalar solve per sample. The grid must be stable for the highest tension a hit can reach.
+- [x] Stretch (tension modulation): tension rises with how far the head is bulged, so hard hits start sharp and glide down. SAV form: one exact scalar solve per sample, energy conserved to 1e-13, and the stretch energy tracks the real bulge within 0.01%. The pitch rise of a large (0,1) mode is within 1.2% of the Duffing prediction. A slack head hit hard would raise c² 200-fold, so the rise levels off (tanh) at `stretchLimit · c²`, and the grid is built for that wave speed. The scheme stays stable without that headroom, but past it the stretch drains away into the grid's highest modes. Plugin: Stretch (parameter 15), cubic, 0 = none, 21.5% ≈ a real Mylar head (on a slack head hit hard, 1.5% sharp at the start), 100% = 100× that (up to √2 sharp, gliding down over about 0.4 s). Cost: about twice a plain point, but the headroom halves the points, so CPU is about unchanged. Off, the output is byte-identical to before.
 - [ ] Note pitch → tension, single voice: a note retunes the ringing head (a legato note bends the previous ring), with a glide time. Pitch bend and MPE pitch work the same way.
 - [ ] Air cavity: the air under the head acts as a spring on its average displacement, which raises the lowest mode as in a kettledrum. Then a port, for a boom like a kick drum.
 - [ ] Marble on the head: gravity and a Hertz contact. The slope of the head under it pushes it sideways, so it wanders and can fall off the rim. A moving contact needs a smooth way of spreading force over nearby grid points.

@@ -27,6 +27,7 @@ downloads.
 | Decay | 0.05–10 s (T60) | 1.5 s | at once |
 | HF Damping | 0–10 ×10⁻³ m²/s | 1 | at once |
 | Stiffness | 0–2 m²/s (κ) | 0 | at once |
+| Stretch | 0–100% (21.5% ≈ Mylar, 100% = 100× Mylar) | 0% | at once |
 | Strike Position | 0–95% of the radius | 40% | next hit |
 | Pickup Position | 0–95% of the radius | 30% | at once |
 | Pickup Angle | 0–180° from the strike line | 90° | at once |
@@ -64,11 +65,22 @@ mirrored about that line hear the same thing: centring the pair on it (angle
 the pair across the drum from the strike line: left and right within 1 dB,
 correlation about 0.4.
 
+**Stretch** makes the tension rise as the head bulges, so a hard hit starts
+sharp and glides down as it decays, and a soft hit hardly bends. The knob is
+cubic: 21.5% is a real Mylar head, where only a slack head hit hard bends
+audibly (about 1.5%, for the first 100 ms), and 100% is 100 times that, where a
+hard hit leaps up to √2 times the pitch (the limit, about a tritone) and
+glides down over about 0.4 s. Turning it on builds a grid with room for that
+higher wave speed: half the points, so the top of the spectrum is about half
+of Nyquist while it is on (12 kHz at 48 kHz), unless Grid Budget already caps
+the grid.
+
 **Grid Budget** caps the CPU, not just the grid. It counts points at 48 kHz.
-At higher sample rates it allows proportionally fewer, and with stiffness
-half as many, because the stiffness pass doubles the cost per point. Past the
-cap the grid gets coarser, which loses some high-frequency detail. Measured on
-the M5 Ultra, one performance core:
+At higher sample rates it allows proportionally fewer. Stiffness and Stretch
+each add about one plain point's cost per point, so with one of them it
+allows half as many points, and with both a third. Past the cap the grid gets
+coarser, which loses some high-frequency detail. Measured on the M5 Ultra,
+one performance core:
 
 | Drum | 48 kHz | 96 kHz |
 | --- | --- | --- |
@@ -76,6 +88,9 @@ the M5 Ultra, one performance core:
 | Largest (30 cm, 50 m/s), budget 20k | 25% | 26% |
 | Largest, stiffness 0.3, budget 20k | 23% | 19% |
 | Largest, budget 60k | 76% | 81% |
+| Default, Stretch on | 9% | 22% |
+| Largest, Stretch on, budget 20k | 26% | 22% |
+| Largest, Stretch on, budget 60k | 82% | 81% |
 
 ## How it works
 

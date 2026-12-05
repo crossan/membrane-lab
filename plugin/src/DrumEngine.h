@@ -39,6 +39,7 @@ enum ParamId : uint32_t {
     kGain = 11,
     kGridBudget = 12,
     kPickupSpread = 13,
+    kStretch = 14,
     kParamCount
 };
 
@@ -69,10 +70,13 @@ inline constexpr ParamSpec kParams[kParamCount] = {
     {kMalletMass, "Mallet Mass", "Mallet", 2.0, 50.0, 10.0, Applies::NextHit},  // g
     {kHitSpeed, "Hit Speed", "Mallet", 0.5, 10.0, 4.0, Applies::NextHit},       // m/s at full velocity
     {kGain, "Output Gain", "Output", -36.0, 24.0, 0.0, Applies::Live},          // dB
-    // Thousands of grid points at 48 kHz without stiffness; see effectivePointCap().
+    // Thousands of grid points at 48 kHz without stiffness or stretch; see effectivePointCap().
     {kGridBudget, "Grid Budget", "Quality", 2.0, 60.0, 20.0, Applies::Live},
     // Left and right pickups sit this far apart, either side of Pickup Angle.
     {kPickupSpread, "Pickup Spread", "Pickup", 0.0, 180.0, 60.0, Applies::Live}, // degrees; 0 = mono
+    // Tension rises as the head bulges, so hard hits start sharp and glide down. 0 = none,
+    // about 22% = a real Mylar head, 100% = 100 times that; see stretchModulusFor().
+    {kStretch, "Stretch", "Head", 0.0, 100.0, 0.0, Applies::Live},
 };
 
 class DrumEngine {
@@ -86,7 +90,7 @@ public:
     void activate(double sampleRate) {
         sampleRate_ = sampleRate;
         const MembraneParams p = headParams();
-        const std::size_t maxSide = cellsCap(effectivePointCap(kParams[kGridBudget].max, false)) + 3;
+        const std::size_t maxSide = cellsCap(effectivePointCap(kParams[kGridBudget].max, 1.0)) + 3;
         for (auto& head : heads_) {
             head = std::make_unique<CircularMembrane<float>>(p);
             head->reserve(maxSide);
@@ -125,6 +129,7 @@ public:
         case kTension:
         case kHfDamping:
         case kStiffness:
+        case kStretch:
         case kGridBudget: updateGrid(false); break;
         default: break; // Output Gain is read as each block renders
         }
@@ -191,6 +196,8 @@ public:
         p.t60 = values_[kDecay];
         p.hfDamping = values_[kHfDamping] * 1e-3;
         p.bendingStiffness = values_[kStiffness];
+        p.stretchModulus = stretchModulusFor(values_[kStretch]);
+        p.stretchLimit = 1.0; // pitch can rise up to sqrt(2) times, a tritone
         p.sampleRate = sampleRate_;
         return p;
     }
@@ -198,7 +205,7 @@ public:
     // Cells across the diameter for p: as fine as the stability limit allows,
     // but no more than effectivePointCap() points.
     int wantedCells(const MembraneParams& p) const {
-        const int cap = static_cast<int>(cellsCap(effectivePointCap(values_[kGridBudget], p.bendingStiffness > 0)));
+        const int cap = static_cast<int>(cellsCap(effectivePointCap(values_[kGridBudget], costPerPoint(p))));
         return std::max(1, std::min(CircularMembrane<float>::cellsFor(p), cap));
     }
 
@@ -211,13 +218,28 @@ public:
     // peaks near -7 dBFS with Output Gain at 0 dB.
     static constexpr double kOutputScale = 0.35;
 
+    // Stretch knob (0-100%) to modulus: cubic, up to 100 times Mylar, so
+    // the realistic range (Mylar at 21.5%) gets a good part of the knob and
+    // the top is an exaggerated head whose pitch leaps up to the limit.
+    static double stretchModulusFor(double percent) {
+        const double x = percent / 100.0;
+        return 100.0 * kMylarStretchModulus * x * x * x;
+    }
+
+    // Cost of a grid point relative to a plain one. Stiffness and stretch each
+    // add about one more (measured on the M5 Ultra: stiff 1.8, stretch 2.0,
+    // both 2.6).
+    static double costPerPoint(const MembraneParams& p) {
+        return 1.0 + (p.bendingStiffness > 0 ? 1.0 : 0.0) + (p.stretchModulus > 0 ? 1.0 : 0.0);
+    }
+
     // Grid points allowed for a Grid Budget of `thousands`. The budget is a
-    // CPU budget: cost is points x sample rate, and the stiffness pass about
-    // doubles the cost per point. So the budget is points at 48 kHz without
-    // stiffness, scaled down for higher rates and halved with stiffness.
-    // The default, 20, is about a quarter of an M5 Ultra performance core.
-    double effectivePointCap(double thousands, bool stiff) const {
-        return thousands * 1000.0 * (48000.0 / std::max(sampleRate_, 48000.0)) / (stiff ? 2.0 : 1.0);
+    // CPU budget: cost is points x sample rate x costPerPoint(). So the budget
+    // is plain points at 48 kHz, scaled down for higher rates and divided by
+    // the cost per point. The default, 20, is about a quarter of an M5 Ultra
+    // performance core.
+    double effectivePointCap(double thousands, double costPerPoint) const {
+        return thousands * 1000.0 * (48000.0 / std::max(sampleRate_, 48000.0)) / costPerPoint;
     }
 
 private:

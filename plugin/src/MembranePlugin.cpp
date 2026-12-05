@@ -76,6 +76,7 @@ const char* unitOf(uint32_t id) {
     case kHitSpeed: return "m/s";
     case kGain: return "dB";
     case kGridBudget: return "k pts";
+    case kStretch: return "%";
     default: return "";
     }
 }
@@ -249,6 +250,9 @@ bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, 
     case kPickupSpread:
     case kGridBudget:
         std::snprintf(display, size, "%.0f %s", value, unitOf(id));
+        break;
+    case kStretch:
+        std::snprintf(display, size, "%.0f%%", value);
         break;
     default:
         std::snprintf(display, size, "%.3g %s", value, unitOf(id));

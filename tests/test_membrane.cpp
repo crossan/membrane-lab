@@ -392,6 +392,153 @@ void stiffModesMatchTheory() {
     check(ratioErr < 0.01, "stiff (0,2)/(0,1) stretch within 1% of theory", ratioErr);
 }
 
+// Stretch (tension modulation): about the stiffness of a Mylar head, and four
+// times that, for the tests that want the effect large.
+constexpr double kMylar = membrane::kMylarStretchModulus;
+
+double stretchBeta(const membrane::MembraneParams& p) {
+    return p.stretchModulus / (4.0 * 3.141592653589793 * p.radius * p.radius);
+}
+
+// With stretch, the lossless scheme still conserves its energy (now with
+// psi^2 / 2) to rounding: struck, hit with the mallet, plain and stiff.
+void stretchEnergyIsConserved() {
+    for (double kappa : {0.0, 0.5}) {
+        for (bool mallet : {false, true}) {
+            auto p = smallDrum();
+            p.t60 = 0.0;
+            p.hfDamping = 0.0;
+            p.bendingStiffness = kappa;
+            p.stretchModulus = 4.0 * kMylar;
+            Rig<double> rig(p);
+            auto& d = rig.drum;
+            if (mallet) d.hitMallet(0.3, -0.2, 8.0); else rig.head.strike(0.3, -0.2, 0.03, 8.0);
+            d.step();
+            const double e0 = d.totalEnergy();
+            double worst = 0.0;
+            for (int n = 0; n < 20000; ++n) {
+                d.step();
+                worst = std::max(worst, std::fabs(d.totalEnergy() - e0) / e0);
+            }
+            char name[96];
+            std::snprintf(name, sizeof name, "stretch lossless drift, %s%s", mallet ? "mallet" : "strike",
+                          kappa > 0 ? ", stiff" : "");
+            check(worst < 1e-9, name, worst);
+        }
+    }
+}
+
+void stretchLossyEnergyNeverIncreases() {
+    auto p = smallDrum();
+    p.t60 = 0.8;
+    p.hfDamping = 0.005;
+    p.bendingStiffness = 0.3;
+    p.stretchModulus = 4.0 * kMylar;
+    Rig<double> rig(p);
+    auto& d = rig.drum;
+    d.hitMallet(-0.1, 0.5, 8.0);
+    d.step();
+    double prev = d.totalEnergy(), worstRise = 0.0;
+    const double e0 = prev;
+    for (int n = 0; n < 20000; ++n) {
+        d.step();
+        const double e = d.totalEnergy();
+        worstRise = std::max(worstRise, (e - prev) / e0);
+        prev = e;
+    }
+    check(worstRise <= 1e-12, "stretch lossy energy never rises (worst rise)", worstRise);
+}
+
+// psi is carried by the scheme, not recomputed from u, so check it still
+// matches the bulge: psi at n - 1/2 against sqrt(2 V(S)), S averaged over
+// n - 1 and n, relative to the largest it gets. Once in the beta S regime,
+// once on a slack head hit hard, where the tension has levelled off at its
+// limit (and the grid's headroom is what keeps psi from draining away).
+void stretchTracksTheBulge() {
+    for (bool slack : {false, true}) {
+        auto p = smallDrum();
+        p.t60 = 0.0;
+        p.hfDamping = 0.0;
+        p.stretchModulus = 4.0 * kMylar;
+        if (slack) p.waveSpeed = 50.0;
+        Rig<double> rig(p);
+        auto& d = rig.drum;
+        membrane::MalletParams heavy;
+        heavy.mass = 0.05;
+        d.hitMallet(0.2, 0.1, slack ? 10.0 : 8.0, heavy);
+        const double beta = stretchBeta(p), limit = p.stretchLimit * p.waveSpeed * p.waveSpeed;
+        auto psiOf = [&](double s) { return limit / std::sqrt(beta) * std::sqrt(std::log(std::cosh(beta * s / limit))); };
+        double prevS = rig.head.bulge(), worst = 0.0, top = 0.0, rise = 0.0;
+        for (int n = 0; n < 48000; ++n) {
+            d.step();
+            const double s = rig.head.bulge();
+            const double want = psiOf(0.5 * (s + prevS));
+            const double psi = std::sqrt(2.0 * rig.head.stretchEnergy());
+            worst = std::max(worst, std::fabs(psi - want));
+            top = std::max(top, want);
+            rise = std::max(rise, beta * s / (p.waveSpeed * p.waveSpeed));
+            prevS = s;
+        }
+        std::printf("      peak beta S / c0^2 = %.3g\n", rise);
+        check(worst < 0.01 * top, slack ? "stretch psi tracks the bulge, levelled off (error / peak)"
+                                        : "stretch psi tracks the bulge over 1 s (error / peak)",
+              worst / top);
+        if (slack) check(rise > 3.0 * p.stretchLimit, "slack head: the hit is far past the limit (beta S / L)", rise);
+    }
+}
+
+// Large swings raise the pitch. For the (0,1) mode alone, stretch is a
+// Duffing spring, q'' = -w0^2 q - g q^3, and by the Rayleigh quotient
+// g A^2 / w0^2 = beta S / c^2, with S the bulge at the start. So the pitch
+// rises by dw / w0 = (3 / 8) beta S / c^2. Released from rest in that mode,
+// well below the stretch limit (beta S / c^2 = 0.05, against 1).
+void stretchRaisesThePitchLikeDuffing() {
+    const double j01 = 2.404825557695773;
+    auto p = smallDrum();
+    p.t60 = 0.0;
+    p.hfDamping = 0.0;
+    p.stretchModulus = kMylar;
+    auto pitchAt = [&](double amplitude, double& bulge) {
+        membrane::CircularMembrane<double> d(p);
+        d.setPickup(0.1, 0.05);
+        d.setShape([&](double x, double y) {
+            const double r = std::hypot(x, y);
+            return r < 1.0 ? amplitude * besselJ(0, j01 * r) : 0.0;
+        });
+        bulge = d.bulge();
+        std::vector<double> y(static_cast<std::size_t>(0.25 * p.sampleRate));
+        for (double& v : y) v = d.step();
+        return goertzelPeak(y, membrane::idealFundamental(p.radius, p.waveSpeed), p.sampleRate);
+    };
+    double s0 = 0, s1 = 0;
+    const double f0 = pitchAt(1e-6, s0), f1 = pitchAt(2.4e-3, s1);
+    const double measured = f1 / f0 - 1.0;
+    const double theory = 0.375 * stretchBeta(p) * s1 / (p.waveSpeed * p.waveSpeed);
+    std::printf("      small %.2f Hz, large %.2f Hz: +%.2f%%, Duffing +%.2f%%\n", f0, f1, 100 * measured,
+                100 * theory);
+    check(std::fabs(measured / theory - 1.0) < 0.1, "stretch pitch rise within 10% of Duffing",
+          measured / theory - 1.0);
+}
+
+// Float, lossless, a hard hit on a strongly stretchy head: stays bounded.
+void stretchFloatStaysStable() {
+    auto p = smallDrum();
+    p.t60 = 0.0;
+    p.stretchModulus = 4.0 * kMylar;
+    Rig<float> rig(p);
+    membrane::MalletParams hard;
+    hard.stiffness = 1e10;
+    rig.drum.hitMallet(0.0, 0.0, 10.0, hard);
+    float peak = 0.0f;
+    bool finite = true;
+    for (int n = 0; n < 48000 * 4; ++n) {
+        const float y = rig.drum.step();
+        finite = finite && std::isfinite(y);
+        peak = std::max(peak, std::fabs(y));
+    }
+    check(finite && peak < 20.0f, "stretch float hard hit stays bounded (peak m/s)", peak);
+}
+
 // What the plugin relies on: after reserve(), reconfiguring (to any grid that
 // fits), hitting, changing decay and stepping never touch the heap.
 void realTimePathDoesNotAllocate() {
@@ -399,6 +546,7 @@ void realTimePathDoesNotAllocate() {
     big.radius = 0.2;
     big.waveSpeed = 80.0;
     big.bendingStiffness = 0.2;
+    big.stretchModulus = 5e6;
     membrane::CircularMembrane<float> d(big);
     d.reserve(membrane::CircularMembrane<float>::gridSideFor(big));
     membrane::Drum<float> drum(d);
@@ -406,6 +554,7 @@ void realTimePathDoesNotAllocate() {
 
     auto small = smallDrum();
     small.hfDamping = 0.002;
+    small.stretchModulus = 5e6; // stretch without stiffness: the other update
     membrane::MalletParams wide;
     wide.width = 0.05;
     const long before = g_allocations.load();
@@ -561,6 +710,11 @@ int main() {
     tinyGridsStayStable();
     retuneKeepsTheGrid();
     resampleCarriesTheRing();
+    stretchEnergyIsConserved();
+    stretchLossyEnergyNeverIncreases();
+    stretchTracksTheBulge();
+    stretchRaisesThePitchLikeDuffing();
+    stretchFloatStaysStable();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);
     return failures ? 1 : 0;
 }

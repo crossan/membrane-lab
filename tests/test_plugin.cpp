@@ -168,7 +168,7 @@ int main() {
         if (std::strcmp(info.name, "Decay") == 0) decayId = info.id;
         if (std::strcmp(info.name, "Size") == 0) sizeId = info.id;
     }
-    check(nParams == 14 && infoOk, "14 parameters, info, defaults, text round trip", nParams);
+    check(nParams == 15 && infoOk, "15 parameters, info, defaults, text round trip", nParams);
 
     // Process: silence, then a hit placed at frame 100 of a block.
     check(plugin->activate(plugin, 48000.0, 1, 512) && plugin->start_processing(plugin), "activate and start processing", 1);

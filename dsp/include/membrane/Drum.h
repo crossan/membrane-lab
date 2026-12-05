@@ -180,7 +180,7 @@ public:
         using When = typename CircularMembrane<T>::When;
         const double forceToU = head.forceToDisplacement();
         const double forceToZ = body_.forceToPosition(k_);
-        const double compliance = forceToU * patch_.sumW2 + forceToZ;
+        const double compliance = forceToU * head.patchW2(patch_) + forceToZ;
         const double zFree = body_.next();
         const double force = felt_.solve(zFree - head.average(patch_, When::Next), compliance);
         head.push(patch_, force, forceToU);

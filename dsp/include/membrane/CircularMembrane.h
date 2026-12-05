@@ -26,6 +26,25 @@
 // just outside (where it is not zero), which makes the edge clamped for bending
 // too: the head cannot pivot about the rim.
 //
+// Stretch (tension modulation): a head that bulges grows in area, and its
+// tension with it. Averaged over the head this adds beta S to c^2, where
+// S = integral of |grad u|^2 dA and beta = stretchModulus / (4 area), with
+// stretchModulus = E / ((1 - nu) rho_material) for the head's material. A
+// slack head hit hard would raise c^2 a hundredfold, so here the rise levels
+// off at stretchLimit times c^2:
+//   c^2 = c0^2 + L tanh(beta S / L),  L = stretchLimit c0^2,
+// which is beta S for small swings. The extra potential energy is
+// V(S) = (L^2 / 2 beta) ln cosh(beta S / L), (beta / 4) S^2 for small swings.
+// It is discretised with a scalar auxiliary variable (SAV; Bilbao and
+// Ducceschi): psi = sqrt(2 V), carried alongside u and updated by
+//   psi[n+1/2] - psi[n-1/2] = <g, u[n+1] - u[n-1]> / 2,  g = d psi / du at u[n],
+// and the force on the head is -g (psi[n+1/2] + psi[n-1/2]) / 2. The update
+// is implicit only through one scalar (a rank-one system, solved exactly),
+// costs two more passes over the grid, and conserves energy exactly with
+// psi^2 / 2 counted in, so it cannot blow up. It is only accurate, though,
+// while the raised c^2 stays inside the grid's stability limit, so the grid
+// is built for c0^2 (1 + stretchLimit): past it, psi would drain away.
+//
 // Other objects (a mallet, and later marbles, bows, actuators, air) couple to
 // the membrane through patches: weights J over a few points, summing to 1. A
 // force F on a patch adds +k^2 J F / rho to the right-hand side above. Each
@@ -51,6 +70,10 @@ struct MembraneParams {
     double gridScale = 1.0;      // >= 1 makes the grid coarser than the stability limit (cheaper, lower bandwidth)
     double density = 0.26;       // kg/m^2, surface density (about a 0.19 mm Mylar head); tension = density * waveSpeed^2
     double bendingStiffness = 0; // kappa, m^2/s = sqrt(D / density); 0 = ideal membrane. See bendingStiffnessOf()
+    double stretchModulus = 0;   // m^2/s^2, E / ((1 - nu) rho_material): tension rises as the head bulges.
+                                 // 0 = linear head. See stretchModulusOf()
+    double stretchLimit = 1.0;   // the most stretch can add to c^2, as a fraction of waveSpeed^2 (1 = pitch
+                                 // up to sqrt(2) times). The grid is built for that wave speed
 };
 
 // kappa for a head of uniform material: D = E H^3 / (12 (1 - nu^2)), kappa = sqrt(D / density).
@@ -59,6 +82,16 @@ inline double bendingStiffnessOf(double youngsModulus, double thickness, double 
     const double d = youngsModulus * thickness * thickness * thickness / (12.0 * (1.0 - poissonRatio * poissonRatio));
     return std::sqrt(d / density);
 }
+
+// stretchModulus for a head of uniform material: E / ((1 - nu) rho_material),
+// E in Pa, rho_material in kg/m^3. Mylar (E = 4.5e9, nu = 0.38, 1390 kg/m^3)
+// gives about 5.2e6.
+constexpr double stretchModulusOf(double youngsModulus, double poissonRatio, double materialDensity) {
+    return youngsModulus / ((1.0 - poissonRatio) * materialDensity);
+}
+
+// A Mylar head (E 4.5 GPa, nu 0.38, 1390 kg/m^3): about 5.2e6 m^2/s^2.
+inline constexpr double kMylarStretchModulus = stretchModulusOf(4.5e9, 0.38, 1390.0);
 
 // Lowest mode (0,1) of an ideal clamped circular membrane: j01 * c / (2 pi a).
 inline double idealFundamental(double radius, double waveSpeed) {
@@ -76,7 +109,9 @@ public:
     // stability limit allows. The grid is (cells + 3) points on a side.
     static int cellsFor(const MembraneParams& p) {
         const double k = 1.0 / p.sampleRate;
-        const double c = p.waveSpeed, sigma1 = p.hfDamping, kappa = p.bendingStiffness;
+        // With stretch, the fastest the waves can get.
+        const double c = p.waveSpeed * (p.stretchModulus > 0 ? std::sqrt(1.0 + p.stretchLimit) : 1.0);
+        const double sigma1 = p.hfDamping, kappa = p.bendingStiffness;
         // Stability (von Neumann) for this scheme in 2D, with a = c^2 k^2 + 4 sigma1 k:
         //   h^2 >= a + sqrt(a^2 + 16 kappa^2 k^2)
         // which is h >= sqrt(2 a) for a membrane and h >= 2 sqrt(kappa k) for a plate.
@@ -120,7 +155,8 @@ public:
         u_.assign(total, T(0));
         u1_.assign(total, T(0));
         u2_.assign(total, T(0));
-        lapU_.assign(p.bendingStiffness > 0 ? total : 0, T(0));
+        lapU_.assign(p.bendingStiffness > 0 || p.stretchModulus > 0 ? total : 0, T(0));
+        psi_ = 0.0;
 
         // The circle is convex, so its interior on each row is one contiguous
         // run [rowBegin_[j], rowEnd_[j]). Points outside it start at zero and
@@ -175,7 +211,8 @@ public:
         params_ = p;
         h_ = 2.0 * p.radius / cells_;
         setCoefficients();
-        if (p.bendingStiffness > 0 && lapU_.size() != n_ * n_) lapU_.assign(n_ * n_, T(0));
+        if ((p.bendingStiffness > 0 || p.stretchModulus > 0) && lapU_.size() != n_ * n_) lapU_.assign(n_ * n_, T(0));
+        syncStretch(); // beta follows the radius
         return true;
     }
 
@@ -211,6 +248,23 @@ public:
                 u1_[c] = sample(src.u1_);
             }
         }
+        syncStretch();
+    }
+
+    // Set the head to a shape at rest: u(x, y) in metres at every point inside,
+    // with x, y in units of the radius, and no velocity. For tests and for
+    // starting from a prepared state. Allocates nothing.
+    template <typename Shape>
+    void setShape(Shape shape) {
+        const double centre = 0.5 * static_cast<double>(n_ - 1);
+        const double toRadius = h_ / params_.radius;
+        for (std::size_t j = 0; j < n_; ++j)
+            for (std::size_t i = rowBegin_[j]; i < rowEnd_[j]; ++i) {
+                const double x = (static_cast<double>(i) - centre) * toRadius;
+                const double y = (static_cast<double>(j) - centre) * toRadius;
+                u_[i + n_ * j] = u1_[i + n_ * j] = static_cast<T>(shape(x, y));
+            }
+        syncStretch();
     }
 
     // Overall decay time in seconds (0 = no frequency-independent loss). Safe
@@ -242,6 +296,7 @@ public:
                 u1_[idx] -= static_cast<T>(k_ * v);
             }
         }
+        syncStretch(); // u[n-1] changed under psi
     }
 
     // Where another object touches the membrane: grid points and weights
@@ -330,7 +385,19 @@ public:
         const std::vector<T>& g = when == When::Now ? u_ : when == When::Before ? u1_ : u2_;
         double a = 0.0;
         for (std::size_t l = 0; l < s.idx.size(); ++l) a += s.w[l] * static_cast<double>(g[s.idx[l]]);
+        // u[n+1] still to receive the stretch force, applied in endStep().
+        if (when == When::Next && stretchOn_) a += sav_.coeff * gamma_ * lapAverage(s);
         return a;
+    }
+
+    // sum w^2 of a patch as a force on it sees it: with Stretch, the rest of
+    // the head gives a little (a push also raises the tension that resists
+    // it), so less than sumW2. The patch's compliance is
+    // forceToDisplacement() * patchW2().
+    double patchW2(const Patch& s) const {
+        if (!stretchOn_) return s.sumW2;
+        const double jq = lapAverage(s);
+        return s.sumW2 - 0.25 * sav_.c * h_ * h_ * gamma_ * gamma_ * jq * jq / sav_.d;
     }
 
     // How far u[n+1] moves, per unit weight, for a force of 1 N on a patch:
@@ -345,6 +412,12 @@ public:
     void push(const Patch& s, double force, double forceToU) {
         for (std::size_t l = 0; l < s.idx.size(); ++l)
             u2_[s.idx[l]] += static_cast<T>(forceToU * s.w[l] * force);
+        if (stretchOn_) { // the push changes <g, u[n+1]>, so the stretch force too
+            const double dg = h_ * h_ * gamma_ * forceToU * force * lapAverage(s);
+            const double dc = -0.25 * sav_.c * dg / sav_.d;
+            sav_.coeff += dc;
+            sav_.gNext += dg + dc * sav_.gg;
+        }
     }
 
     double timeStep() const { return k_; }
@@ -401,15 +474,19 @@ public:
         const bool damped = s1_ != T(0), stiff = mu2_ != T(0);
         if (stiff) {
             computeLaplacian();
-            if (damped) updateGrid<true, true>(); else updateGrid<false, true>();
+            if (damped) updateGrid<true, true, false>(); else updateGrid<false, true, false>();
+        } else if (stretchOn_) { // keep L(u[n]) for the stretch force
+            if (damped) updateGrid<true, false, true>(); else updateGrid<false, false, true>();
         } else {
-            if (damped) updateGrid<true, false>(); else updateGrid<false, false>();
+            if (damped) updateGrid<true, false, false>(); else updateGrid<false, false, false>();
         }
+        if (stretchOn_) prepareStretch();
     }
 
     // Second half: u[n+1] becomes the current step. Returns the membrane
     // velocity at the pickup, in m/s.
     T endStep() {
+        if (stretchOn_) finishStretch();
         // rotate: u[n-1] <- u[n], u[n] <- u[n+1]
         std::swap(u1_, u_);
         std::swap(u_, u2_);
@@ -454,13 +531,23 @@ public:
         }
         const double kappa2 = params_.bendingStiffness * params_.bendingStiffness;
         const double area = h_ * h_;
-        return area * (0.5 * kinetic + 0.5 * c2 * potential / (h_ * h_) + 0.5 * kappa2 * bending / (h_ * h_ * h_ * h_));
+        return area * (0.5 * kinetic + 0.5 * c2 * potential / (h_ * h_) + 0.5 * kappa2 * bending / (h_ * h_ * h_ * h_)) +
+               0.5 * psi_ * psi_; // stretch: psi^2 / 2 = V(S)
     }
+
+    // Bulge: S, the integral of |grad u|^2 over the head, for u[n]. Stretch
+    // adds beta S to c^2, levelling off at stretchLimit c0^2.
+    double bulge() const { return bulgeOf(u_); }
+
+    // The stretch part of energy(), psi^2 / 2 = V(S), at n - 1/2. It tracks
+    // V(S) but is carried by the scheme, not recomputed from u.
+    double stretchEnergy() const { return 0.5 * psi_ * psi_; }
 
     void reset() {
         std::fill(u_.begin(), u_.end(), T(0));
         std::fill(u1_.begin(), u1_.end(), T(0));
         std::fill(u2_.begin(), u2_.end(), T(0));
+        psi_ = 0.0;
     }
 
     std::size_t gridSize() const { return n_; }
@@ -473,7 +560,8 @@ public:
 private:
     static void validate(const MembraneParams& p) {
         if (!(p.radius > 0) || !(p.waveSpeed > 0) || !(p.sampleRate > 0) || !(p.gridScale >= 1.0) ||
-            !(p.hfDamping >= 0) || !(p.density > 0) || !(p.bendingStiffness >= 0))
+            !(p.hfDamping >= 0) || !(p.density > 0) || !(p.bendingStiffness >= 0) || !(p.stretchModulus >= 0) ||
+            !(p.stretchLimit > 0))
             throw std::invalid_argument("invalid membrane parameters");
     }
 
@@ -485,6 +573,119 @@ private:
         s1_ = static_cast<T>(2.0 * params_.hfDamping * k_ / (h_ * h_));
         const double kappa = params_.bendingStiffness;
         mu2_ = static_cast<T>(kappa * kappa * k_ * k_ / (h_ * h_ * h_ * h_));
+        constexpr double pi = 3.141592653589793;
+        beta_ = params_.stretchModulus / (4.0 * pi * params_.radius * params_.radius);
+        limit_ = params_.stretchLimit * params_.waveSpeed * params_.waveSpeed;
+        gamma_ = -std::sqrt(2.0 * beta_) / (h_ * h_); // g = gamma L(u), at rest; prepareStretch() updates it
+        stretchOn_ = beta_ > 0.0;
+    }
+
+    // S for one grid: the sum over every edge of the squared difference.
+    double bulgeOf(const std::vector<T>& g) const {
+        const std::size_t n = n_;
+        double sum = 0.0;
+        for (std::size_t j = 0; j + 1 < n; ++j)
+            for (std::size_t i = 0; i + 1 < n; ++i) {
+                const std::size_t c = i + n * j;
+                const double dx = static_cast<double>(g[c + 1]) - static_cast<double>(g[c]);
+                const double dy = static_cast<double>(g[c + n]) - static_cast<double>(g[c]);
+                sum += dx * dx + dy * dy;
+            }
+        return sum;
+    }
+
+    // ln cosh x for x >= 0, accurate near 0 (where it is x^2 / 2).
+    static double logCosh(double x) {
+        if (x < 1e-2) {
+            const double x2 = x * x;
+            return x2 * (0.5 - x2 * (1.0 / 12.0 - x2 * (1.0 / 45.0 - x2 * 17.0 / 2520.0)));
+        }
+        return x + std::log1p(std::exp(-2.0 * x)) - 0.6931471805599453;
+    }
+
+    // psi = sqrt(2 V(S)), sqrt(beta / 2) S for small S.
+    double psiOf(double bulge) const {
+        return limit_ / std::sqrt(beta_) * std::sqrt(logCosh(beta_ * bulge / limit_));
+    }
+
+    // gamma for g = d psi / du = gamma L(u) at bulge S: -2 V'(S) / (psi h^2),
+    // which is -sqrt(beta) tanh(x) / (sqrt(ln cosh x) h^2), x = beta S / L.
+    double gammaAt(double bulge) const {
+        const double x = beta_ * std::max(bulge, 0.0) / limit_;
+        const double ratio = x < 1e-3 ? std::sqrt(2.0) * (1.0 - 0.25 * x * x) : std::tanh(x) / std::sqrt(logCosh(x));
+        return -std::sqrt(beta_) * ratio / (h_ * h_);
+    }
+
+    // psi from the state, for when u changes other than by stepping (a new
+    // shape, a new grid, a new beta): at n - 1/2, from S at n - 1 and n.
+    void syncStretch() {
+        psi_ = stretchOn_ ? 0.5 * (psiOf(bulgeOf(u_)) + psiOf(bulgeOf(u1_))) : 0.0;
+    }
+
+    // sum w L(u[n]) over a patch: <J, g> / gamma.
+    double lapAverage(const Patch& s) const {
+        double a = 0.0;
+        for (std::size_t l = 0; l < s.idx.size(); ++l) a += s.w[l] * static_cast<double>(lapU_[s.idx[l]]);
+        return a;
+    }
+
+    // After the linear update: the scalars of the rank-one stretch step. The
+    // force itself, coeff * g, is added in finishStretch() so pushes between
+    // can fold into the same one pass.
+    //   u[n+1] = u_free + pushes + coeff g,  coeff = -c (psi + <g, u[n+1] - u[n-1]> / 4)
+    // with c = k^2 / (1 + sigma0 k), solved exactly for coeff.
+    void prepareStretch() {
+        const std::size_t n = n_;
+        double qq = 0.0, qu = 0.0, qu1 = 0.0, qu0 = 0.0;
+        const T* __restrict lq = lapU_.data();
+        const T* __restrict un = u2_.data();
+        const T* __restrict u1 = u1_.data();
+        const T* __restrict u0 = u_.data();
+        for (std::size_t j = 1; j + 1 < n; ++j) {
+            const std::size_t row = j * n;
+            // Each row in T, in any order, so it vectorises; rows add up in double.
+            T rqq = 0, rqu = 0, rqu1 = 0, rqu0 = 0;
+            {
+#if defined(__clang__)
+#pragma clang fp reassociate(on)
+#endif
+                for (std::size_t i = row + rowBegin_[j], end = row + rowEnd_[j]; i < end; ++i) {
+                    const T q = lq[i];
+                    rqq += q * q;
+                    rqu += q * un[i];
+                    rqu1 += q * u1[i];
+                    rqu0 += q * u0[i];
+                }
+            }
+            qq += static_cast<double>(rqq);
+            qu += static_cast<double>(rqu);
+            qu1 += static_cast<double>(rqu1);
+            qu0 += static_cast<double>(rqu0);
+        }
+        // S at n is -<u, L(u)> (u is zero outside the drum: summation by parts).
+        gamma_ = gammaAt(-qu0);
+        const double area = h_ * h_;
+        sav_.c = k_ * k_ * static_cast<double>(invDenom_);
+        sav_.gg = area * gamma_ * gamma_ * qq;
+        sav_.gu1 = area * gamma_ * qu1;
+        sav_.d = 1.0 + 0.25 * sav_.c * sav_.gg;
+        const double gu = area * gamma_ * qu;
+        sav_.coeff = (-sav_.c * (psi_ - 0.25 * sav_.gu1) - 0.25 * sav_.c * gu) / sav_.d;
+        sav_.gNext = gu + sav_.coeff * sav_.gg;
+    }
+
+    // Add the stretch force and advance psi to n + 1/2.
+    void finishStretch() {
+        const std::size_t n = n_;
+        const T a = static_cast<T>(sav_.coeff * gamma_);
+        T* __restrict out = u2_.data();
+        const T* __restrict q = lapU_.data();
+        for (std::size_t j = 1; j + 1 < n; ++j) {
+            const std::size_t row = j * n;
+            const std::size_t end = rowEnd_[j];
+            for (std::size_t i = rowBegin_[j]; i < end; ++i) out[row + i] += a * q[row + i];
+        }
+        psi_ += 0.5 * (sav_.gNext - sav_.gu1);
     }
 
     // One time step over every point inside the drum, writing u[n+1] into u2_.
@@ -503,11 +704,13 @@ private:
         }
     }
 
-    template <bool HfDamping, bool Stiff>
+    // StoreLap: also keep L(u[n]) in lapU_ (for Stretch, when not Stiff).
+    template <bool HfDamping, bool Stiff, bool StoreLap>
     void updateGrid() {
         const std::size_t n = n_;
         const T l2 = lambda2_, s1 = s1_, pc = prevCoeff_, inv = invDenom_, mu2 = mu2_;
         const T* __restrict lu = lapU_.data();
+        T* __restrict lapOut = StoreLap ? lapU_.data() : nullptr;
         const T* __restrict u = u_.data();
         const T* __restrict u1 = u1_.data();
         T* __restrict out = u2_.data();
@@ -525,6 +728,7 @@ private:
                 } else {
                     lap = u[c - 1] + u[c + 1] + u[c - n] + u[c + n] - T(4) * u[c];
                     next = T(2) * u[c] - pc * u1[c] + l2 * lap;
+                    if constexpr (StoreLap) lapOut[c] = lap;
                 }
                 if constexpr (HfDamping) {
                     const T lap1 = u1[c - 1] + u1[c + 1] + u1[c - n] + u1[c + n] - T(4) * u1[c];
@@ -542,9 +746,16 @@ private:
     int cells_ = 0;
     std::size_t n_ = 0, interior_ = 0;
     T lambda2_{}, invDenom_{}, prevCoeff_{}, s1_{}, mu2_{};
+    // Stretch: beta, L (the most c^2 can rise), g = gamma L(u), psi at n - 1/2 (n + 1/2 after endStep),
+    // and the scalars of the step in progress.
+    double beta_ = 0, limit_ = 1, gamma_ = 0, psi_ = 0;
+    bool stretchOn_ = false;
+    struct StretchStep {
+        double c = 0, d = 1, gg = 0, gu1 = 0, coeff = 0, gNext = 0;
+    } sav_;
     std::vector<T> u_, u1_, u2_;
     std::vector<std::size_t> rowBegin_, rowEnd_;
-    std::vector<T> lapU_;                         // L(u[n]), only with stiffness
+    std::vector<T> lapU_;                         // L(u[n]), only with stiffness or stretch
     std::vector<std::size_t> lapBegin_, lapEnd_;  // where L(u) can be non-zero
     Pickup pickup_;
 };

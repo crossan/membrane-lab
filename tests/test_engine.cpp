@@ -80,19 +80,22 @@ void audioThreadDoesNotAllocate() {
 void gridRespectsPointBudget() {
     double worst = 0.0, worstWork = 0.0;
     for (double rate : {48000.0, 96000.0, 192000.0}) {
-        for (double kappa : {0.0, 0.3}) {
+        for (double kappa : {0.0, 0.3})
+        for (double stretch : {0.0, 100.0}) {
             DrumEngine e;
             e.activate(rate);
             e.setParam(membrane::kSize, 30.0);
             e.setParam(membrane::kTension, 50.0);
             e.setParam(membrane::kStiffness, kappa);
+            e.setParam(membrane::kStretch, stretch);
+            const double cost = 1.0 + (kappa > 0 ? 1.0 : 0.0) + (stretch > 0 ? 1.0 : 0.0);
             for (double budget : {2.0, 10.0, 20.0, 60.0}) {
                 e.setParam(membrane::kGridBudget, budget);
                 e.noteOn(0.5);
                 const double points = double(e.membrane()->interiorPoints());
-                worst = std::max(worst, points / e.effectivePointCap(budget, kappa > 0));
+                worst = std::max(worst, points / e.effectivePointCap(budget, cost));
                 // work relative to `budget` thousand plain points at 48 kHz
-                const double work = points * rate / 48000.0 * (kappa > 0 ? 2.0 : 1.0) / (budget * 1000.0);
+                const double work = points * rate / 48000.0 * cost / (budget * 1000.0);
                 worstWork = std::max(worstWork, work);
             }
         }
@@ -372,6 +375,36 @@ void anySampleRate() {
 
 } // namespace
 
+// Stretch: a hard hit starts sharp and glides down as it decays; a soft hit,
+// or no stretch, holds its pitch. Centre hits (only the (0, n) modes), with
+// the pitch read around the fundamental: early on, (0, 2) is louder.
+void stretchGlides() {
+    auto glide = [](double stretch, double velocity) {
+        DrumEngine e;
+        e.activate(48000.0);
+        e.setParam(membrane::kTension, 60.0);
+        e.setParam(membrane::kDecay, 4.0);
+        e.setParam(membrane::kStrike, 0.0);
+        e.setParam(membrane::kMalletMass, 30.0);
+        e.setParam(membrane::kHitSpeed, 10.0);
+        e.setParam(membrane::kStretch, stretch);
+        e.noteOn(velocity);
+        const auto y = renderSeconds(e, 1.6);
+        const std::size_t ms = 48;
+        const std::vector<float> early(y.begin() + 5 * ms, y.begin() + 105 * ms);
+        const std::vector<float> late(y.begin() + 1400 * ms, y.begin() + 1600 * ms);
+        // The fundamental is 153 Hz at rest and at most sqrt(2) times that.
+        return peakFrequency(early, 120.0, 230.0) / peakFrequency(late, 120.0, 230.0);
+    };
+    const double hard = glide(100.0, 1.0), soft = glide(100.0, 0.05), mylar = glide(21.5, 1.0),
+                 none = glide(0.0, 1.0);
+    std::printf("      early / late pitch: hard %.4f, soft %.4f, Mylar %.4f, no stretch %.4f\n", hard, soft, mylar, none);
+    check(hard > 1.2 && hard < std::sqrt(2.0), "Stretch 100%: a hard hit glides down, under sqrt 2", hard);
+    check(soft < 1.0 + 0.2 * (hard - 1.0), "Stretch 100%: a soft hit glides far less", soft);
+    check(mylar > 1.005 && mylar < 1.05, "Stretch 21.5% (Mylar): a gentle glide", mylar);
+    check(std::fabs(none - 1.0) < 0.005, "Stretch 0: a hard hit holds its pitch", none);
+}
+
 int main() {
     defaultHitLevel();
     audioThreadDoesNotAllocate();
@@ -381,6 +414,7 @@ int main() {
     gridChangeAndTheMallet();
     sweepWhileRinging();
     stereoPickups();
+    stretchGlides();
     fallsAsleepAfterDecay();
     anySampleRate();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);
