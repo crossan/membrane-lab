@@ -5,6 +5,21 @@ Version {{VERSION}}
 Thanks for testing Membrane! This is an early test build. Please tell me
 about anything that sounds wrong, crashes, or is confusing.
 
+## New in this version
+
+- **The bow.** Set **Exciter** to **Bow** and hold a note: a rosined bow
+  rubs the head for as long as you hold the key, like a friction drum.
+  **Mallet + Bow** strikes and then bows. Velocity sets how hard it presses.
+  On an MPE controller (or a keyboard with aftertouch), pressure takes over
+  once you press, sliding your finger sets the bow's speed, and pitch bends
+  the drum. See the Bow appendix in the manual.
+- **Size Tracking.** Like Key Tracking, but each key plays a different size
+  of drum: higher keys, smaller heads.
+- **A safety limiter** at the output keeps extreme settings from getting
+  dangerously loud. Normal playing never touches it.
+
+If you installed version 0.1.0, follow "Updating" below.
+
 ## What you need
 
 - A Mac with Apple Silicon (M1 or later). Intel Macs are not supported.
