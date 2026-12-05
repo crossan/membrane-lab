@@ -51,7 +51,7 @@ done
 
 python3 scripts/md2html.py --version "$version" "Membrane manual" "$out/Manual.html" docs/manual/manual.md \
     docs/manual/appendix-stretch.md docs/manual/appendix-pitch.md docs/manual/appendix-body.md \
-    docs/manual/appendix-marble.md docs/manual/appendix-actuator.md
+    docs/manual/appendix-marble.md docs/manual/appendix-actuator.md docs/manual/appendix-bow.md
 python3 scripts/md2html.py --version "$version" "Membrane: installing and testing" "$out/Install and testing.html" \
     docs/release/INSTALL.md
 

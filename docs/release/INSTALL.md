@@ -73,6 +73,10 @@ Membrane's sidechain input. In Logic, choose the source in the **Side Chain**
 menu at the top of Membrane's plug-in window. In Bitwig, it's the sidechain
 selector in the device's header.
 
+To try the bow, set **Exciter** to **Bow** and hold a note: the drum sounds
+for as long as you hold it. On an MPE controller, pressure sets how hard the
+bow presses and sliding your finger up and down sets its speed.
+
 ## What would help most
 
 - **Anything that breaks:** crashes, silence when there should be sound,

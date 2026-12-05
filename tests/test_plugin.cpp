@@ -185,7 +185,7 @@ int main() {
     const uint32_t nParams = params->count(plugin);
     bool infoOk = true, textOk = true;
     clap_id decayId = CLAP_INVALID_ID, sizeId = CLAP_INVALID_ID, trackId = CLAP_INVALID_ID, bendRangeId = CLAP_INVALID_ID,
-            driveId = CLAP_INVALID_ID;
+            driveId = CLAP_INVALID_ID, exciterId = CLAP_INVALID_ID;
     for (uint32_t i = 0; i < nParams; ++i) {
         clap_param_info info{};
         double v = 0, back = 0;
@@ -196,15 +196,17 @@ int main() {
         const double probe = info.min_value + 0.37 * (info.max_value - info.min_value);
         textOk = textOk && params->value_to_text(plugin, info.id, probe, text, sizeof(text)) &&
                  params->text_to_value(plugin, info.id, text, &back) &&
-                 std::fabs(back - probe) <= 0.02 * (info.max_value - info.min_value);
+                 std::fabs(back - ((info.flags & CLAP_PARAM_IS_STEPPED) ? std::round(probe) : probe)) <=
+                     0.02 * (info.max_value - info.min_value);
         if (!textOk) { std::printf("      text round trip failed: %s '%s' -> %g\n", info.name, text, back); textOk = true; infoOk = false; }
         if (std::strcmp(info.name, "Decay") == 0) decayId = info.id;
         if (std::strcmp(info.name, "Size") == 0) sizeId = info.id;
         if (std::strcmp(info.name, "Key Tracking") == 0) trackId = info.id;
         if (std::strcmp(info.name, "Bend Range") == 0) bendRangeId = info.id;
         if (std::strcmp(info.name, "Actuator Drive") == 0) driveId = info.id;
+        if (std::strcmp(info.name, "Exciter") == 0) exciterId = info.id;
     }
-    check(nParams == 32 && infoOk, "32 parameters, info, defaults, text round trip", nParams);
+    check(nParams == 39 && infoOk, "39 parameters, info, defaults, text round trip", nParams);
 
     // Process: silence, then a hit placed at frame 100 of a block.
     check(plugin->activate(plugin, 48000.0, 1, 512) && plugin->start_processing(plugin), "activate and start processing", 1);
@@ -381,6 +383,69 @@ int main() {
     const auto undriven = drivePlays(0.0), driven = drivePlays(10.0);
     check(undriven.first == 0.0 && driven.first > 1e-3 && driven.second && std::isfinite(driven.first),
           "the sidechain plays the head through the actuator, and only with one", driven.first);
+
+    // The bow: Exciter Bow, a note held for 8 blocks then let go, by CLAP
+    // events or MIDI. Returns the rms of the last held block and of the
+    // block 60 ms after the release (the bow lifted, the head ringing on).
+    char exciterText[32] = {};
+    double exciterBack = -1;
+    params->value_to_text(plugin, exciterId, 1.0, exciterText, sizeof(exciterText));
+    check(std::strcmp(exciterText, "Bow") == 0 && params->text_to_value(plugin, exciterId, "Mallet + Bow", &exciterBack) &&
+              exciterBack == 2.0,
+          "Exciter reads Mallet, Bow, Mallet + Bow", exciterBack);
+    auto bowNote = [&](const clap_event_header* on, const clap_event_header* off, const clap_event_header* expression) {
+        const clap_plugin* p = create();
+        const auto* pp = static_cast<const clap_plugin_params*>(p->get_extension(p, CLAP_EXT_PARAMS));
+        EventList setup;
+        const auto x = paramEvent(0, exciterId, 1.0);
+        setup.events = {&x.header};
+        pp->flush(p, &setup.in, &noOutput);
+        auto level = [](const std::vector<float>& y) {
+            double s = 0;
+            for (float v : y) s += double(v) * v;
+            return std::sqrt(s / double(y.size()));
+        };
+        double held = 0, after = 0;
+        if (p->activate(p, 48000.0, 1, 512) && p->start_processing(p)) {
+            Runner r(p, 512);
+            EventList first, release, quiet;
+            first.events = {on};
+            if (expression) first.events.push_back(expression);
+            release.events = {off};
+            r.run(first);
+            for (int b = 0; b < 8; ++b) r.run(quiet);
+            held = level(r.left);
+            r.run(release);
+            for (int b = 0; b < 5; ++b) r.run(quiet);
+            after = level(r.left);
+            p->stop_processing(p);
+            p->deactivate(p);
+        }
+        p->destroy(p);
+        return std::make_pair(held, after);
+    };
+    const auto bowOn = noteOn(0, 1.0);
+    auto bowOff = bowOn;
+    bowOff.header.type = CLAP_EVENT_NOTE_OFF;
+    const auto clapBow = bowNote(&bowOn.header, &bowOff.header, nullptr);
+    std::printf("      bowed: held %.1f dBFS rms, 60 ms after release %.1f\n", 20 * std::log10(clapBow.first),
+                20 * std::log10(clapBow.second));
+    check(clapBow.first > 1e-2 && clapBow.second < 0.7 * clapBow.first, "a CLAP note bows while held; note-off lifts the bow",
+          clapBow.first);
+    const auto midiOn = midiEvent(0, 0x91, 60, 127), midiOff = midiEvent(0, 0x81, 60, 0);
+    const auto midiBow = bowNote(&midiOn.header, &midiOff.header, nullptr);
+    check(std::fabs(midiBow.first / clapBow.first - 1.0) < 1e-6 && std::fabs(midiBow.second / clapBow.second - 1.0) < 1e-6,
+          "MIDI note on and off do the same", midiBow.first);
+    clap_event_note_expression soft = tuningEvent(0, 0.0);
+    soft.expression_id = CLAP_NOTE_EXPRESSION_PRESSURE;
+    soft.value = 0.1;
+    const auto pressed = bowNote(&bowOn.header, &bowOff.header, &soft.header);
+    const auto midiPressure = midiEvent(0, 0xd1, 13, 0); // channel pressure 13/127, on the note's channel
+    const auto midiPressed = bowNote(&midiOn.header, &midiOff.header, &midiPressure.header);
+    std::printf("      pressure 0.1: %.1f dBFS rms; MIDI channel pressure 0.1: %.1f\n", 20 * std::log10(pressed.first),
+                20 * std::log10(midiPressed.first));
+    check(pressed.first < 0.5 * clapBow.first && midiPressed.first < 0.5 * clapBow.first,
+          "pressure (CLAP expression or MIDI) sets the bow's force", pressed.first);
 
     plugin->destroy(plugin);
     entry->deinit();

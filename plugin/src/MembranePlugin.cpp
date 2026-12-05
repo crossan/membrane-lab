@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <strings.h>
 
 #if defined(__APPLE__) && defined(__aarch64__)
 #include <fenv.h>
@@ -89,11 +90,18 @@ const char* unitOf(uint32_t id) {
     case kActAngle: return "deg";
     case kActPreload: return "mm";
     case kActResonance: return "Hz";
+    case kBowForce: return "N";
+    case kBowSpeed: return "m/s";
+    case kBowAngle: return "deg";
+    case kBowRod: return "g";
+    case kSizeTrack: return "%";
     case kGlide: return "ms";
     case kBendRange: return "st";
     default: return "";
     }
 }
+
+const char* const kExciterNames[3] = {"Mallet", "Bow", "Mallet + Bow"};
 
 } // namespace
 
@@ -152,12 +160,22 @@ void MembranePlugin::handleEvent(const clap_event_header* e) noexcept {
     switch (e->type) {
     case CLAP_EVENT_NOTE_ON: {
         const auto* n = reinterpret_cast<const clap_event_note*>(e);
-        engine_.noteOn(n->velocity, n->key); // key -1 (any): the pitch stays
+        engine_.noteOn(n->velocity, n->key, n->channel, n->note_id); // key -1 (any): the pitch stays
+        break;
+    }
+    case CLAP_EVENT_NOTE_OFF: {
+        const auto* n = reinterpret_cast<const clap_event_note*>(e);
+        engine_.noteOff(n->key, n->channel, n->note_id);
         break;
     }
     case CLAP_EVENT_NOTE_EXPRESSION: {
         const auto* x = reinterpret_cast<const clap_event_note_expression*>(e);
-        if (x->expression_id == CLAP_NOTE_EXPRESSION_TUNING) engine_.setTuning(x->value);
+        switch (x->expression_id) {
+        case CLAP_NOTE_EXPRESSION_TUNING: engine_.setTuning(x->value); break;
+        case CLAP_NOTE_EXPRESSION_PRESSURE: engine_.setPressure(x->value, x->key, x->channel, x->note_id); break;
+        case CLAP_NOTE_EXPRESSION_BRIGHTNESS: engine_.setBrightness(x->value, x->key, x->channel, x->note_id); break;
+        default: break;
+        }
         break;
     }
     case CLAP_EVENT_NOTE_CHOKE:
@@ -166,7 +184,12 @@ void MembranePlugin::handleEvent(const clap_event_header* e) noexcept {
     case CLAP_EVENT_MIDI: {
         const auto* m = reinterpret_cast<const clap_event_midi*>(e);
         const uint8_t status = m->data[0] & 0xf0;
-        if (status == 0x90 && m->data[2] > 0) engine_.noteOn(m->data[2] / 127.0, m->data[1]);
+        const int channel = m->data[0] & 0x0f;
+        if (status == 0x90 && m->data[2] > 0) engine_.noteOn(m->data[2] / 127.0, m->data[1], channel);
+        if (status == 0x80 || (status == 0x90 && m->data[2] == 0)) engine_.noteOff(m->data[1], channel);
+        if (status == 0xa0) engine_.setPressure(m->data[2] / 127.0, m->data[1], channel); // polyphonic aftertouch
+        if (status == 0xd0) engine_.setPressure(m->data[1] / 127.0, DrumEngine::kNoKey, channel); // channel pressure (MPE)
+        if (status == 0xb0 && m->data[1] == 74) engine_.setBrightness(m->data[2] / 127.0, DrumEngine::kNoKey, channel); // MPE Y
         if (status == 0xe0) engine_.setPitchBend(((m->data[2] << 7 | m->data[1]) - 8192) / 8192.0);
         break;
     }
@@ -262,7 +285,8 @@ bool MembranePlugin::paramsInfo(uint32_t index, clap_param_info* info) const noe
     std::memset(info, 0, sizeof(*info));
     info->id = s.id;
     info->flags = CLAP_PARAM_IS_AUTOMATABLE;
-    if (index == kRootKey || index == kBendRange) info->flags |= CLAP_PARAM_IS_STEPPED; // whole notes
+    if (index == kRootKey || index == kBendRange || index == kExciter) info->flags |= CLAP_PARAM_IS_STEPPED; // whole notes, choices
+    if (index == kExciter) info->flags |= CLAP_PARAM_IS_ENUM;
     info->cookie = nullptr;
     std::snprintf(info->name, sizeof(info->name), "%s", s.name);
     std::snprintf(info->module, sizeof(info->module), "%s", s.module);
@@ -288,7 +312,15 @@ bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, 
     case kPickup:
     case kMarblePos:
     case kActPos:
+    case kBowPos:
         std::snprintf(display, size, "%.0f%%", value * 100.0);
+        break;
+    case kExciter:
+        std::snprintf(display, size, "%s", kExciterNames[std::clamp(static_cast<int>(std::lround(value)), 0, 2)]);
+        break;
+    case kBowRod:
+        if (value <= 0.0) std::snprintf(display, size, "bare head");
+        else std::snprintf(display, size, "%.3g g", value);
         break;
     case kMarbleMass:
         if (value <= 0.0) std::snprintf(display, size, "none");
@@ -298,6 +330,7 @@ bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, 
     case kTilt:
     case kTiltDirection:
     case kActAngle:
+    case kBowAngle:
         std::snprintf(display, size, "%.0f deg", value);
         break;
     case kActDrive:
@@ -318,6 +351,7 @@ bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, 
         break;
     case kStretch:
     case kKeyTrack:
+    case kSizeTrack:
     case kPortMic:
         std::snprintf(display, size, "%.0f%%", value);
         break;
@@ -351,14 +385,23 @@ bool MembranePlugin::paramsTextToValue(clap_id id, const char* display, double* 
     char* end = nullptr;
     if ((id == kShellDepth && std::strncmp(display, "open", 4) == 0) ||
         (id == kPortSize && std::strncmp(display, "sealed", 6) == 0) ||
-        ((id == kMarbleMass || id == kActDrive) && std::strncmp(display, "none", 4) == 0)) {
+        ((id == kMarbleMass || id == kActDrive) && std::strncmp(display, "none", 4) == 0) ||
+        (id == kBowRod && std::strncmp(display, "bare", 4) == 0)) {
         *value = 0.0;
         return true;
+    }
+    if (id == kExciter) { // a name, longest first ("Mallet + Bow" starts like "Mallet"), or a number
+        for (int i = 2; i >= 0; --i)
+            if (strncasecmp(display, kExciterNames[i], std::strlen(kExciterNames[i])) == 0) {
+                *value = i;
+                return true;
+            }
     }
     double v = std::strtod(display, &end);
     if (end == display) return false;
     if (id == kHardness) v = v > 0 ? std::log10(v) : kParams[id].min;
-    if ((id == kStrike || id == kPickup || id == kMarblePos || id == kActPos) && std::strchr(display, '%')) v /= 100.0;
+    if ((id == kStrike || id == kPickup || id == kMarblePos || id == kActPos || id == kBowPos) && std::strchr(display, '%'))
+        v /= 100.0;
     *value = std::clamp(v, kParams[id].min, kParams[id].max);
     return true;
 }

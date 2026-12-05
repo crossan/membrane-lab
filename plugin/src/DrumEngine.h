@@ -12,9 +12,16 @@
 // sample the parameter changes: the same settings always give the same grid.
 //
 // Pitch: a note sets the head's tension (wave speed), as tuning a real drum
-// does, scaled by Key Tracking about Root Key. One head, so a note while it
-// rings retunes the ringing too: with Glide, the ring slides to the new pitch
-// as the mallet lands. Pitch bend and per-note tuning (MPE) add to the note.
+// does, scaled by Key Tracking about Root Key, and its size, scaled by Size
+// Tracking. One head, so a note while it rings retunes the ringing too: with
+// Glide, the ring slides to the new tension as the mallet lands. Pitch bend
+// and per-note tuning (MPE) add to the tension.
+//
+// Exciter: a note strikes the head with the mallet, bows it for as long as
+// the key is held, or both. The bow is monophonic, like the head: the newest
+// held note plays it. Its force comes from the note's velocity until the note
+// sends pressure (MPE, or aftertouch), which then takes over; MPE Y
+// (brightness, CC 74) scales its speed about Bow Speed.
 //
 // Threads: activate() allocates and belongs on the main thread. Everything
 // else is for the audio thread and never allocates.
@@ -62,6 +69,13 @@ enum ParamId : uint32_t {
     kActAngle = 29,
     kActPreload = 30,
     kActResonance = 31,
+    kExciter = 32,
+    kBowForce = 33,
+    kBowSpeed = 34,
+    kBowPos = 35,
+    kBowAngle = 36,
+    kBowRod = 37,
+    kSizeTrack = 38,
     kParamCount
 };
 
@@ -125,6 +139,17 @@ inline constexpr ParamSpec kParams[kParamCount] = {
     // it on, negative holds it off with a gap.
     {kActPreload, "Actuator Preload", "Actuator", -5.0, 5.0, 0.5, Applies::Live},     // mm
     {kActResonance, "Actuator Resonance", "Actuator", 20.0, 1000.0, 100.0, Applies::Live}, // Hz, the coil on its spring
+    // What a note does: 0 strikes with the mallet, 1 bows for as long as the key is held, 2 both.
+    {kExciter, "Exciter", "Exciter", 0.0, 2.0, 0.0, Applies::Live},
+    // A rosined bow drawn through the head along its motion, as in a friction drum.
+    {kBowForce, "Bow Force", "Bow", 0.1, 50.0, 10.0, Applies::Live},    // N at full velocity or pressure
+    {kBowSpeed, "Bow Speed", "Bow", 0.01, 2.0, 0.2, Applies::Live},     // m/s; MPE Y at its middle
+    {kBowPos, "Bow Position", "Bow", 0.0, 0.92, 0.0, Applies::Live},    // fraction of radius from centre
+    {kBowAngle, "Bow Angle", "Bow", 0.0, 360.0, 0.0, Applies::Live},    // degrees from the strike line
+    // A rod fixed to the head under the bow, the part the bow rubs. 0 = the bare head.
+    {kBowRod, "Bow Rod Mass", "Bow", 0.0, 50.0, 5.0, Applies::Live},    // g
+    // Semitones per key, in %, by changing the head's size: higher notes, smaller drums.
+    {kSizeTrack, "Size Tracking", "Pitch", 0.0, 100.0, 0.0, Applies::Live},
 };
 
 class DrumEngine {
@@ -152,6 +177,9 @@ public:
         applyCavity();
         applyMarble();
         applyActuator(true);
+        applyBow(true);
+        bowEase_ = 1.0 - std::exp(-1.0 / (kBowEaseTime * sampleRate_));
+        bowForce_ = bowSpeed_ = 0.0;
         gridPending_ = false;
         asleep_ = true;
     }
@@ -169,7 +197,7 @@ public:
     void setParam(uint32_t id, double value) {
         if (id >= kParamCount) return;
         value = std::clamp(value, kParams[id].min, kParams[id].max);
-        if (id == kRootKey || id == kBendRange) value = std::round(value); // whole semitones
+        if (id == kRootKey || id == kBendRange || id == kExciter) value = std::round(value); // whole semitones, choices
         if (values_[id] == value) return;
         values_[id] = value;
         if (kParams[id].applies == Applies::NextHit || !active()) return;
@@ -204,21 +232,28 @@ public:
         case kTiltDirection: // the marble stays where it is and starts rolling
             if (scene_->marble().on()) scene_->setTilt(values_[kTilt] * kDegree, values_[kTiltDirection] * kDegree);
             break;
+        case kExciter:
+        case kBowPos:
+        case kBowAngle: applyBow(true); break;
+        case kBowRod: applyBow(false); break;
         case kKeyTrack:
+        case kSizeTrack:
         case kRootKey: // retune at once, no glide: a setting, not a note
             if (key_ >= 0) stopGlide(keyPitch());
             updateGrid(false);
             break;
-        default: break; // Output Gain is read as each block renders
+        default: break; // Output Gain, Bow Force and Bow Speed are read as each block renders
         }
     }
 
     static constexpr int kNoKey = -1;
 
     // Audio thread. velocity in 0..1. key is a MIDI note number; kNoKey
-    // leaves the pitch as it is.
-    void noteOn(double velocity, int key = kNoKey) {
+    // leaves the pitch as it is. channel and id (the host's note id) let
+    // noteOff() and expressions find the note; -1 when unknown.
+    void noteOn(double velocity, int key = kNoKey, int channel = -1, int id = -1) {
         if (!active()) return;
+        hold({key, channel, id, std::clamp(velocity, 0.0, 1.0)});
         if (key >= 0) {
             key_ = key;
             tuning_ = 0.0; // a new note's own tuning starts from zero
@@ -236,15 +271,45 @@ public:
         } else if (gridPending_) {
             updateGrid(true);
         }
-        hit_.mallet.stiffness = std::pow(10.0, values_[kHardness]);
-        hit_.mallet.mass = values_[kMalletMass] * 1e-3;
-        hit_.speed = values_[kHitSpeed] * std::max(velocity, 0.02);
-        hit_.strike = values_[kStrike];
-        hit_.fresh = true;
-        scene_->hitMallet(hit_.strike, 0.0, hit_.speed, hit_.mallet);
+        if (strikes()) {
+            hit_.mallet.stiffness = std::pow(10.0, values_[kHardness]);
+            hit_.mallet.mass = values_[kMalletMass] * 1e-3;
+            hit_.speed = values_[kHitSpeed] * std::max(velocity, 0.02);
+            hit_.strike = values_[kStrike];
+            hit_.fresh = true;
+            scene_->hitMallet(hit_.strike, 0.0, hit_.speed, hit_.mallet);
+        }
         quietSamples_ = 0;
         asleep_ = false;
     }
+
+    // Audio thread. The key is let go: the bow lifts once no key is held, or
+    // the newest note still held takes it over. -1 matches any key, channel or id.
+    void noteOff(int key = kNoKey, int channel = -1, int id = -1) {
+        int kept = 0;
+        const bool newest = heldCount_ > 0 && matches(held_[heldCount_ - 1], key, channel, id);
+        for (int i = 0; i < heldCount_; ++i)
+            if (!matches(held_[i], key, channel, id)) held_[kept++] = held_[i];
+        heldCount_ = kept;
+        if (newest) pressure_ = brightness_ = -1.0; // the next note's own, once it sends them
+    }
+
+    // Audio thread. Pressure (MPE, CLAP note expression, aftertouch), 0..1,
+    // for the note it names: it sets the bow's force from now on.
+    void setPressure(double value, int key = kNoKey, int channel = -1, int id = -1) {
+        if (heldCount_ > 0 && matches(held_[heldCount_ - 1], key, channel, id)) pressure_ = std::clamp(value, 0.0, 1.0);
+    }
+
+    // Audio thread. MPE Y (brightness, CC 74), 0..1, for the note it names:
+    // the bow's speed, Bow Speed at 0.5.
+    void setBrightness(double value, int key = kNoKey, int channel = -1, int id = -1) {
+        if (heldCount_ > 0 && matches(held_[heldCount_ - 1], key, channel, id)) brightness_ = std::clamp(value, 0.0, 1.0);
+    }
+
+    int heldNotes() const { return heldCount_; }
+    // The bow's force (N) and speed (m/s) now, eased towards what the notes ask.
+    double bowForce() const { return bowForce_; }
+    double bowSpeed() const { return bowSpeed_; }
 
     // Audio thread. MIDI pitch bend, -1..1 (Bend Range semitones at the ends).
     void setPitchBend(double amount) {
@@ -263,8 +328,12 @@ public:
         if (active()) updateGrid(false);
     }
 
-    // Audio thread. Silence the head at once (a choke group, or a stop).
+    // Audio thread. Silence the head at once (a choke group, or a stop), and
+    // forget the held notes.
     void choke() {
+        heldCount_ = 0;
+        pressure_ = brightness_ = -1.0;
+        bowForce_ = 0.0;
         if (active()) {
             scene_->reset();
             if (gliding_) {
@@ -287,6 +356,12 @@ public:
                 const float* sideRight = nullptr) {
         if (active() && gridPending_ && !scene_->malletActive()) updateGrid(false);
         const bool driven = active() && scene_->actuator().on() && (sideLeft || sideRight);
+        const bool bowed = active() && scene_->bowing().on();
+        const double bowTarget = bowed ? bowForceWanted() : 0.0, speedTarget = bowSpeedWanted();
+        if (bowTarget > 0.0 && asleep_) { // a held note, and the bow was put on since
+            asleep_ = false;
+            quietSamples_ = 0;
+        }
         float sidePeak = 0.0f;
         if (driven) {
             for (uint32_t n = 0; n < frames; ++n) sidePeak = std::max(sidePeak, std::fabs(side(sideLeft, sideRight, n)));
@@ -310,12 +385,13 @@ public:
             // The port's volume velocity over the head's area: on the same
             // scale as the head's velocity.
             const auto& air = scene_->cavity();
-            const double headArea = 3.141592653589793 * values_[kSize] * values_[kSize] * 1e-4;
+            const double headArea = 3.141592653589793 * radius() * radius();
             const float portGain = static_cast<float>(values_[kPortMic] * 1e-2 * air.portArea() / headArea);
             const bool port = portGain > 0.0f && air.on();
             const double force = values_[kActDrive];
             for (uint32_t n = done; n < end; ++n) {
                 if (driven) scene_->drive(force * side(sideLeft, sideRight, n));
+                if (bowed) easeBow(bowTarget, speedTarget);
                 const float head = scene_->step();
                 const float mic = port ? portGain * static_cast<float>(air.portVelocity()) : 0.0f; // the same frame
                 const float l = (head + mic) * gain;
@@ -328,9 +404,10 @@ public:
             done = end;
         }
         if (driven) scene_->drive(0.0);
-        // Once the mallet has gone, the sidechain is silent and the head is below
-        // -120 dBFS for a quarter of a second, stop computing until the next hit.
-        if (!scene_->malletActive() && peak < kQuiet && sidePeak <= kQuiet) {
+        // Once the mallet has gone, the bow has lifted, the sidechain is silent
+        // and the head is below -120 dBFS for a quarter of a second, stop
+        // computing until the next note.
+        if (!scene_->malletActive() && bowForce_ == 0.0 && peak < kQuiet && sidePeak <= kQuiet) {
             quietSamples_ += frames;
             if (quietSamples_ > 0.25 * sampleRate_) {
                 scene_->reset();
@@ -351,7 +428,7 @@ public:
     // by wantedCells()).
     MembraneParams headParams() const {
         MembraneParams p;
-        p.radius = values_[kSize] * 1e-2;
+        p.radius = radius();
         p.waveSpeed = waveSpeedAt(pitch());
         p.t60 = values_[kDecay];
         p.hfDamping = values_[kHfDamping] * 1e-3;
@@ -480,6 +557,62 @@ private:
         }
     }
 
+    // Strike with the mallet, bow, or both.
+    bool strikes() const { return values_[kExciter] != 1.0; }
+    bool bows() const { return values_[kExciter] >= 1.0; }
+
+    // The bow and its rod from their settings, or none when Exciter is Mallet.
+    // `place`: put it where Position and Angle say; otherwise just change the rod.
+    void applyBow(bool place) {
+        if (!bows()) {
+            scene_->removeBow();
+            bowForce_ = 0.0;
+            return;
+        }
+        BowParams b;
+        b.rodMass = values_[kBowRod] * 1e-3;
+        if (place || !scene_->bowing().on()) {
+            const double r = values_[kBowPos], angle = values_[kBowAngle] * kDegree;
+            scene_->setBow(r * std::cos(angle), r * std::sin(angle), b);
+        } else {
+            scene_->setBowParams(b);
+        }
+    }
+
+    // What the notes ask of the bow: force (N), 0 with no key held, and speed (m/s).
+    double bowForceWanted() const {
+        if (heldCount_ == 0) return 0.0;
+        return values_[kBowForce] * (pressure_ >= 0.0 ? pressure_ : std::max(held_[heldCount_ - 1].velocity, 0.02));
+    }
+    double bowSpeedWanted() const { return values_[kBowSpeed] * (brightness_ >= 0.0 ? 2.0 * brightness_ : 1.0); }
+
+    // One sample nearer what the notes ask: pressing on, lifting and MIDI's
+    // steps all ease in over a few ms, so none clicks.
+    void easeBow(double force, double speed) {
+        bowForce_ += bowEase_ * (force - bowForce_);
+        bowSpeed_ += bowEase_ * (speed - bowSpeed_);
+        if (force == 0.0 && bowForce_ < 1e-3) bowForce_ = 0.0; // lifted: 1 mN is nothing
+        scene_->bow(bowForce_, bowSpeed_);
+    }
+
+    struct HeldNote {
+        int key, channel, id;
+        double velocity;
+    };
+    static bool matches(const HeldNote& n, int key, int channel, int id) {
+        if (id >= 0 && n.id >= 0) return id == n.id;
+        return (key < 0 || key == n.key) && (channel < 0 || n.channel < 0 || channel == n.channel);
+    }
+    // The newest note goes on top; past kMaxHeld, the oldest is forgotten.
+    void hold(const HeldNote& n) {
+        if (heldCount_ == kMaxHeld) {
+            std::copy(held_ + 1, held_ + kMaxHeld, held_);
+            --heldCount_;
+        }
+        held_[heldCount_++] = n;
+        pressure_ = brightness_ = -1.0; // until this note sends its own
+    }
+
     // Put the marble where Marble Position and Angle say, or take it away.
     void applyMarble() {
         if (values_[kMarbleMass] <= 0.0) {
@@ -498,8 +631,7 @@ private:
     // air's motion. Allocates nothing.
     void applyCavity() {
         CavityParams c;
-        const double radius = values_[kSize] * 1e-2;
-        c.volume = 3.141592653589793 * radius * radius * values_[kShellDepth] * 1e-2;
+        c.volume = 3.141592653589793 * radius() * radius() * values_[kShellDepth] * 1e-2;
         c.portRadius = values_[kPortSize] * 1e-2;
         c.portLength = 0.01; // a shell wall about 1 cm thick
         scene_->setCavity(c);
@@ -518,6 +650,8 @@ private:
     }
 
     static constexpr uint32_t kGlideChunk = 32;
+    static constexpr int kMaxHeld = 16;
+    static constexpr double kBowEaseTime = 0.005; // s, time constant: settled in about 20 ms
     static constexpr float kQuiet = 1e-6f; // -120 dBFS
     static constexpr double kDegree = 3.141592653589793 / 180.0;
 
@@ -531,6 +665,14 @@ private:
     // Semitones from Tension for the last note.
     double keyPitch() const {
         return key_ < 0 ? 0.0 : values_[kKeyTrack] * 1e-2 * (key_ - values_[kRootKey]);
+    }
+
+    // The head's radius (m): Size, made smaller for higher notes by Size
+    // Tracking, within half the smallest and twice the largest Size.
+    double radius() const {
+        const double semitones = key_ < 0 ? 0.0 : values_[kSizeTrack] * 1e-2 * (key_ - values_[kRootKey]);
+        const double cm = values_[kSize] * std::pow(2.0, -semitones / 12.0);
+        return std::clamp(cm, kParams[kSize].min / 2.0, kParams[kSize].max * 2.0) * 1e-2;
     }
 
     void stopGlide(double at) {
@@ -566,6 +708,11 @@ private:
     bool gridPending_ = false;
     bool asleep_ = true;
     double quietSamples_ = 0;
+    HeldNote held_[kMaxHeld] = {};
+    int heldCount_ = 0;
+    double pressure_ = -1.0, brightness_ = -1.0; // the newest note's, 0..1; -1 until it sends one
+    double bowForce_ = 0.0, bowSpeed_ = 0.0;     // N, m/s, eased
+    double bowEase_ = 1.0;                       // per sample
 };
 
 } // namespace membrane

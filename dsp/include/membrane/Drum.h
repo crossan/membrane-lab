@@ -1010,7 +1010,8 @@ public:
         if (mallet_.active()) { malletAt = n; c[n++] = mallet_.begin(*head_); }
         if (marble_.on()) { marbleAt = n; c[n++] = marble_.begin(*head_); }
         if (actuator_.on()) { actuatorAt = n; c[n++] = actuator_.begin(*head_, drive_); }
-        if (bow_.on()) { bowAt = n; c[n++] = bow_.begin(*head_, bowForce_, bowVelocity_); }
+        // A grid too coarse to have a point under the bow (one with no interior) has nothing to bow.
+        if (bow_.on() && !bow_.patch().empty()) { bowAt = n; c[n++] = bow_.begin(*head_, bowForce_, bowVelocity_); }
         double force[kMaxContacts] = {}, next[kMaxContacts] = {};
         if (n > 0) solveContacts(c, n, air, force, next);
         if (malletAt >= 0) mallet_.finish(*head_, force[malletAt], next[malletAt]);

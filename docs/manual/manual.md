@@ -44,6 +44,8 @@ To play it melodically, turn **Key Tracking** up to 100%.
 - **The head** is the vibrating membrane. Size, Tension, Decay, HF Damping,
   Stiffness and Stretch describe it.
 - **The mallet** hits it. Its hardness, mass and speed shape the attack.
+- **Or a bow** rubs it, for as long as you hold the key, like a friction
+  drum. Exciter chooses the mallet, the bow, or both.
 - **Two pickups** listen to the head at two points, one for each channel.
   That is where the stereo comes from.
 - **Things on and around the head** change how it moves: air sealed in a
@@ -98,6 +100,8 @@ thing, so an Angle of 0° or 180° gives mono at any spread.
 | Glide | 0–2000 ms | 0 | How long a ringing head takes to slide to a new note's pitch. **Next note.** |
 | Bend Range | 0–24 semitones | 2 | How far a full MIDI pitch bend moves it. |
 
+| Size Tracking | 0–100% | 0% | Like Key Tracking, but each key plays a different size of drum: higher keys, smaller heads. It adds to Key Tracking. |
+
 A note retunes the whole head, so with Key Tracking on, each new note bends
 the tail of the last one too. MPE per-note pitch works as well. See the
 Pitch appendix.
@@ -139,6 +143,23 @@ note needed. In Logic, choose the source in the **Side Chain** menu at the
 top of the plug-in window. In Bitwig, use the sidechain selector in the
 device's header. See the Actuator appendix.
 
+### Exciter and Bow
+
+| Parameter | Range | Default | What it does |
+| --- | --- | --- | --- |
+| Exciter | Mallet, Bow, Mallet + Bow | Mallet | What a note does: strike, bow while the key is held, or strike and then bow. |
+| Bow Force | 0.1–50 N | 10 N | How hard the bow presses at full velocity or full pressure. |
+| Bow Speed | 0.01–2 m/s | 0.2 m/s | How fast it is drawn. MPE Y (slide) moves it from 0 to twice this. |
+| Bow Position | 0–92% of the radius | 0% | Where it passes through the head, from the centre. |
+| Bow Angle | 0–360° | 0° | Where round the drum. |
+| Bow Rod Mass | bare head, or up to 50 g | 5 g | A small rod fixed to the head where the bow rubs it. Heavier is lower and grittier. |
+
+With the bow, the drum sounds for as long as you hold the key, and rings on
+when you let go. Velocity sets how hard it presses. On an MPE controller, or
+a keyboard with aftertouch, **pressure** takes over once you press: press
+harder for more, ease off to lift the bow. **Slide** (MPE Y) sets the bow's
+speed and **pitch** (MPE X) still tunes the head. See the Bow appendix.
+
 ### Output and Quality
 
 | Parameter | Range | Default | What it does |
@@ -176,8 +197,13 @@ second, so idle instances cost almost nothing.
 - **The same settings always sound the same**, whatever you did before.
 - **Choke** (a note choke from the host) silences the drum at once.
 - **Very low or very high notes have limits.** Key Tracking can move the
-  tension only so far: within two octaves of the Tension range. Very high
-  pitches on a small drum get thin.
+  tension only so far: within two octaves of the Tension range. Size
+  Tracking keeps the head between 2.5 and 60 cm. Very high pitches on a
+  small drum get thin, and hard hits on a very small head get very loud:
+  lower Hit Speed or Output Gain for the top of the keyboard.
+- **The bow is one bow.** Like the head, it plays one note at a time: the
+  newest key you hold. Let that go and the bow goes back to the key still
+  held before it.
 - **Pitches are a fraction of a percent off equal temperament**, because the
   round head has to be drawn on a square grid.
 
@@ -199,6 +225,17 @@ second, so idle instances cost almost nothing.
   sidechain: the coil slaps the head.
 - **Physical gate:** Actuator Preload −2 mm, Drive 20 N, drums into the
   sidechain. Only the loud hits reach the head.
+- **Bowed drum:** Exciter Bow, then hold a note. Raise Bow Force for a
+  louder, rougher tone; very light force at high speed hardly grips at all.
+- **Friction drum (cuíca-like):** Exciter Bow, Size 10 cm, Tension 120 m/s,
+  Bow Force 15 N, Bow Speed 0.4 m/s, Bow Rod Mass 10 g, Bend Range 12.
+  Hold a note and bend it up, as a player presses the head.
+- **Roar:** Exciter Bow, Size 30 cm, Tension 70 m/s, Shell Depth 40 cm,
+  Bow Rod Mass 30 g, Bow Force 30 N, Bow Speed 0.6 m/s, Decay 3 s.
+- **Bowed gong:** Exciter Bow, Stiffness 1.5 m²/s, HF Damping 0, Decay 8 s,
+  Bow Position 50%. Let go and it rings on.
+- **A row of drums:** Exciter Bow, Size Tracking 100%, Key Tracking 0%:
+  each key bows a different size of drum.
 
 ## Appendices
 
@@ -209,3 +246,4 @@ These explain the more unusual parts in more depth:
 - [The body (shell, port and port mic)](appendix-body.md)
 - [The marble and tilt](appendix-marble.md)
 - [The actuator](appendix-actuator.md)
+- [The bow](appendix-bow.md)

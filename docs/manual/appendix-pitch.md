@@ -26,12 +26,27 @@ Bitwig's Drum Machine).
 | Root Key | The key that sounds at the pitch the Tension control sets. Default 60 (C3 in Bitwig). Keys above it raise the tension, keys below lower it. |
 | Glide | How long a ringing head takes to slide to a new note's pitch, up to 2 seconds. At 0, the ring jumps to the new pitch as the mallet lands. |
 | Bend Range | How far a full MIDI pitch bend moves the pitch, up to 24 semitones. |
+| Size Tracking | Like Key Tracking, but by changing the head's size: higher keys play smaller drums. It adds to Key Tracking. |
 
 Per-note tuning from an MPE controller (or any CLAP host that sends tuning
 expressions) moves the pitch too. Pitch bend and tuning add to the note's
 pitch. They apply to the ringing head straight away, without glide, so a
 bend can drag a decaying drum up or down. Each new note's own tuning starts
 again from zero.
+
+## Tighter or smaller?
+
+A smaller drum and a tighter drum can sound the same note, but they are not
+the same drum. Key Tracking keeps the size and tightens the head. Size
+Tracking keeps the tension and shrinks the head, like a row of bongos or
+tom-toms. A smaller head is lighter, so the mallet, the marble, the bow's
+rod and the air in the shell all weigh on it more, and they colour high
+notes more strongly. Use either, or both: at 50% each, each key is still a
+semitone.
+
+Size Tracking keeps the head between 2.5 and 60 cm across the radius. It
+doesn't glide: a new key gives a new size at once. MPE pitch and pitch bend
+still move the tension, so you can bend a note from any size of drum.
 
 ## How glide behaves
 

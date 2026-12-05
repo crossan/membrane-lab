@@ -80,6 +80,13 @@ it for each package, so reports name the build.
 | Actuator Angle | 0–360° from the strike line | 90° | at once (moves it there) |
 | Actuator Preload | −5 (a gap) to 5 mm (pressed on) | 0.5 mm | at once, smoothly |
 | Actuator Resonance | 20–1000 Hz | 100 Hz | at once |
+| Exciter | Mallet, Bow, Mallet + Bow | Mallet | at once (puts the bow on or takes it off) |
+| Bow Force | 0.1–50 N at full velocity or pressure | 10 N | at once, eased |
+| Bow Speed | 0.01–2 m/s (MPE Y at its middle) | 0.2 m/s | at once, eased |
+| Bow Position | 0–92% of the radius | 0% | at once (moves it there) |
+| Bow Angle | 0–360° from the strike line | 0° | at once (moves it there) |
+| Bow Rod Mass | 0 (bare head) – 50 g | 5 g | at once |
+| Size Tracking | 0–100% of a semitone per key | 0% | at once |
 
 "At once" applies even while the head rings, so Size and Tension bend the
 pitch of a ringing drum, as pressing on a real head does. When the grid can
@@ -121,6 +128,12 @@ zero. The wave speed is kept within two octaves of the Tension range (12.5 to
 1200 m/s); beyond that the grid could not follow. During a glide the grid
 is built for the highest pitch on the way and the head is retuned every 32
 samples; at the end it settles on the usual grid for that note.
+
+**Size Tracking** does the same with the head's size: the radius is Size ×
+2^(−Size Tracking × (key − Root Key) / 12), so at 100% each key is a
+semitone, made by a smaller drum rather than a tighter one, and the two add.
+The radius stays within 2.5–60 cm. Size does not glide: a new key is a new
+head size at once, and MPE pitch still moves the tension.
 
 A setting that changes the grid at the same sample as a note, before the
 hit has sounded, is applied first and the hit made on the new grid (this is
@@ -166,6 +179,26 @@ it, its mass holds it back. With 10 N of drive, a half-scale 150 Hz sine
 plays the default head at about −20 dBFS. Sound on the sidechain wakes the
 drum, so no note is needed. In Bitwig, pick the sidechain source in the
 device's sidechain selector.
+
+**Bow.** Exciter chooses what a note does: strike with the mallet, bow for
+as long as the key is held, or both (a hit as the bow presses on). The bow
+is drawn through the head along its motion, as in a friction drum, and grips
+it by rosin-like stick-slip friction (static 0.8, dynamic 0.3, Stribeck
+velocity 0.2 m/s). It rubs a rod fixed to the head under it (the cuíca's
+stick), which keeps the stick-slip the same at any sample rate; 0 g bows the
+bare head. The rod stays on the head while Exciter includes the bow, so it
+also loads mallet hits. The bow is monophonic, like the head: the newest
+held note plays it, and letting it go hands the bow back to the note before.
+Velocity sets the force (velocity × Bow Force) until the note sends
+pressure (CLAP pressure expression, MIDI channel or polyphonic aftertouch,
+MPE), which then sets it on its own, down to lifting the bow. MPE Y (CLAP
+brightness expression, CC 74) scales the speed: 2 × Y × Bow Speed, so
+Bow Speed at its middle. Force and speed ease to new values with a 5 ms time
+constant, so pressing on, lifting and 7-bit MIDI steps don't click; letting
+go lifts the bow in about 30 ms and the head rings on. Like a real bow, each
+speed needs enough force to grip: at the default 0.2 m/s, 2 N plays the
+default head at about −32 dBFS rms and 8 N at −12. Bowing costs no
+measurable CPU.
 
 **Stretch** makes the tension rise as the head bulges, so a hard hit starts
 sharp and glides down as it decays, and a soft hit hardly bends. The knob is

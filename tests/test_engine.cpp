@@ -81,6 +81,19 @@ void audioThreadDoesNotAllocate() {
             e.render(l.data(), r.data(), 256);
         }
         e.choke();
+        // The bow: held notes, pressure, brightness, legato, release.
+        e.setParam(membrane::kExciter, 1.0 + round % 2);
+        e.setParam(membrane::kSizeTrack, 100.0);
+        e.noteOn(0.8, 60, 1, 7);
+        e.setPressure(0.5, -1, 1);
+        e.setBrightness(0.9, -1, -1, 7);
+        for (int b = 0; b < 10; ++b) e.render(l.data(), r.data(), 256);
+        e.noteOn(0.4, 67, 2);
+        e.render(l.data(), r.data(), 256);
+        e.noteOff(67, 2);
+        e.noteOff(60, 1, 7);
+        for (int b = 0; b < 10; ++b) e.render(l.data(), r.data(), 256);
+        e.choke();
     }
     const long made = g_allocations.load() - before;
     check(made == 0, "audio thread allocates nothing after activate() (count)", double(made));
@@ -739,6 +752,107 @@ void actuatorPlaysTheSidechain() {
     check(!e.scene()->actuator().on(), "Drive 0 takes the actuator away", 1);
 }
 
+// Exciter Bow: a held note bows a steady tone, letting go lifts the bow and
+// the head rings out; pressure and MPE Y steer it, for the newest note only.
+void bowPlaysWhileHeld() {
+    DrumEngine e;
+    e.activate(48000.0);
+    e.setParam(membrane::kExciter, 1.0);
+    check(e.scene()->bowing().on(), "Exciter Bow puts the bow on the head", 1);
+    e.noteOn(0.8, 60, 0);
+    const auto held = renderSeconds(e, 1.5);
+    const double early = rms(held, 24000, 24000), late = rms(held, 48000, 24000);
+    const double steady = 20.0 * std::log10(late / early);
+    std::printf("      held: %.1f dBFS rms, %.2f dB from 0.5-1 s to 1-1.5 s, %.0f Hz\n", 20.0 * std::log10(late), steady,
+                peakFrequency(std::vector<float>(held.begin() + 48000, held.end())));
+    check(late > 1e-3 && std::fabs(steady) < 3.0, "a held note bows a steady tone (dB change)", steady);
+    check(std::fabs(e.bowForce() - 8.0) < 1e-6, "velocity 0.8 presses with 0.8 x Bow Force (N)", e.bowForce());
+    const double start = peakOf(std::vector<float>(held.begin(), held.begin() + 48)) / peakOf(held);
+    check(!e.malletActive() && start < 0.05, "Exciter Bow: no mallet, a soft start (first ms / peak)", start);
+
+    // A new grid while bowing: the bow moves with it and keeps playing.
+    e.setParam(membrane::kSize, 22.0);
+    const auto bigger = renderSeconds(e, 0.5);
+    check(e.scene()->bowing().on() && std::isfinite(peakOf(bigger)) && rms(bigger, 12000, 12000) > 1e-3 && peakOf(bigger) < 1.5,
+          "a new grid keeps the bow, playing", rms(bigger, 12000, 12000));
+
+    // Pressure takes over from velocity; Y scales the speed about Bow Speed.
+    e.setPressure(0.25);
+    e.setBrightness(1.0);
+    renderSeconds(e, 0.1);
+    check(std::fabs(e.bowForce() - 2.5) < 1e-3 && std::fabs(e.bowSpeed() - 0.4) < 1e-3,
+          "pressure 0.25 sets the force, Y at the top doubles the speed (N)", e.bowForce());
+    e.setPressure(0.0);
+    renderSeconds(e, 0.2);
+    check(e.bowForce() == 0.0 && !e.asleep(), "pressure 0 lifts the bow while the key is held", e.bowForce());
+
+    // Legato: the newest note plays the bow; only its expressions count.
+    e.setPressure(1.0);
+    e.noteOn(0.5, 64, 2);
+    e.setPressure(0.1, -1, 0); // the older note's channel: ignored
+    renderSeconds(e, 0.1);
+    check(std::fabs(e.bowForce() - 5.0) < 1e-3, "a new note takes the bow at its velocity; old notes' pressure is ignored",
+          e.bowForce());
+    e.noteOff(64, 2);
+    renderSeconds(e, 0.1);
+    check(e.heldNotes() == 1 && std::fabs(e.bowForce() - 8.0) < 1e-3, "letting the newer go hands the bow back (N)", e.bowForce());
+
+    // Letting go: the bow lifts within a few ms and the head rings out, then sleeps.
+    e.noteOff(60, 0);
+    const auto release = renderSeconds(e, 0.05);
+    check(e.heldNotes() == 0 && e.bowForce() == 0.0 && rms(release, 1800, 480) > 1e-4, "letting go lifts the bow; the head rings on",
+          rms(release, 1800, 480));
+    int blocks = 0;
+    std::vector<float> l(512), r(512);
+    while (!e.asleep() && blocks < 48000 * 20 / 512) {
+        e.render(l.data(), r.data(), 512);
+        ++blocks;
+    }
+    check(e.asleep(), "and the drum sleeps once it dies away (s)", blocks * 512 / 48000.0);
+
+    // Mallet + Bow strikes as the bow presses on; Mallet takes the bow away.
+    e.setParam(membrane::kSize, 15.0);
+    e.setParam(membrane::kExciter, 2.0);
+    e.noteOn(0.8, 60);
+    const auto both = renderSeconds(e, 0.6);
+    check(peakOf(std::vector<float>(both.begin(), both.begin() + 480)) > 0.05 && rms(both, 19200, 9600) > 1e-3,
+          "Mallet + Bow: a hit, then the bowed tone", rms(both, 19200, 9600));
+    e.setParam(membrane::kExciter, 0.0);
+    check(!e.scene()->bowing().on() && e.bowForce() == 0.0, "Exciter Mallet takes the bow away", 1);
+    e.noteOff(60);
+}
+
+// Size Tracking: higher notes play smaller heads, an octave per 12 keys at 100%.
+void sizeTrackingFollowsNotes() {
+    DrumEngine a, b;
+    pitchRig(a, 0.0);
+    pitchRig(b, 0.0);
+    b.setParam(membrane::kSizeTrack, 100.0);
+    a.noteOn(1.0, 72);
+    b.noteOn(1.0, 72);
+    const double radius = b.membrane()->params().radius;
+    const double ratio = ringPitch(renderSeconds(b, 0.4), 0.1, 0.3, 510.0) / ringPitch(renderSeconds(a, 0.4), 0.1, 0.3, 255.0);
+    std::printf("      +12 keys at 100%%: radius %.2f cm, pitch x %.4f\n", radius * 100.0, ratio);
+    check(std::fabs(radius - 0.075) < 1e-12 && std::fabs(ratio / 2.0 - 1.0) < 0.015,
+          "Size Tracking 100%: an octave up halves the head, doubles the pitch", ratio);
+    b.noteOn(1.0, 0); // far down: held at twice the largest Size
+    check(std::fabs(b.membrane()->params().radius - 0.6) < 1e-12, "Size Tracking stops at 60 cm", b.membrane()->params().radius);
+
+    // Far up, at the highest tension, with stretch: a head so small and fast
+    // that its grid has no interior point, bowed hard with a heavy rod.
+    DrumEngine c;
+    c.activate(44100.0);
+    for (auto [id, v] : {std::pair{membrane::kSizeTrack, 100.0}, {membrane::kKeyTrack, 100.0}, {membrane::kRootKey, 0.0},
+                         {membrane::kTension, 300.0}, {membrane::kStretch, 100.0}, {membrane::kExciter, 2.0},
+                         {membrane::kBowRod, 50.0}, {membrane::kBowForce, 50.0}})
+        c.setParam(id, v);
+    c.noteOn(1.0, 127);
+    const auto tiny = renderSeconds(c, 0.1, 44100.0);
+    bool finite = true;
+    for (float y : tiny) finite = finite && std::isfinite(y);
+    check(finite, "a bowed head too small for its grid stays finite (cells)", c.membrane()->cells());
+}
+
 int main() {
     defaultHitLevel();
     audioThreadDoesNotAllocate();
@@ -757,6 +871,8 @@ int main() {
     cavitySurvivesSweeps();
     marbleInTheDrum();
     actuatorPlaysTheSidechain();
+    bowPlaysWhileHeld();
+    sizeTrackingFollowsNotes();
     fallsAsleepAfterDecay();
     anySampleRate();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);
