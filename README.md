@@ -176,4 +176,4 @@ a GUI.
 - [ ] Modal shell, driven by the force at the rim
 - [ ] A second (resonant) head, coupled through the cavity
 - [ ] Metal plate (tam-tam, gong): no tension, bending stiffness does the work, a free (hanging) edge, much heavier (2 mm bronze is 17 kg/m², 65× Mylar) and very low loss. The stretch limit is relative to c0², so it must be redefined when c0 is 0. Bronze's stretch modulus is only about 3.5× Mylar, but in a plate stretching is local, not one tension for the whole head: energy cascades from low modes to high ones, which gives the tam-tam's swell after the hit. That needs the von Kármán plate equations: a second field (the Airy stress function), solved over the grid each sample. Far costlier than Stretch, so a later object.
-- [ ] GUI, once the modules have settled
+- [ ] GUI, once the modules have settled. Wanted so far: a view of the membrane showing where the mallet strikes, where the pickups are and where other objects sit (marbles, actuator, bow), ideally with the head's motion; parameters shown in their physical units (cm, m/s, ms, g, semitones), as the host already displays them.
