@@ -96,7 +96,7 @@ struct MembraneParams {
     double holdRadius = 0.0;     // m: a free plate clamped at its centre, as on a stand: the points this close
                                  // to the centre stay still (at least the centre point). 0 = not held. Not with cords
     // On a free plate, stretchModulus is E / rho_material (m^2/s^2) and turns on its in-plane stress (von
-    // Karman: the tam-tam's swell), solved on a grid this many times coarser. See AiryStress.h.
+    // Karman: the tam-tam's swell), solved on the plate's grid (1) or one twice as coarse (2). See AiryStress.h.
     int stressCoarsening = 2;
 };
 
@@ -794,6 +794,14 @@ public:
     // The stretch part of energy(), psi^2 / 2 = V(S), at n - 1/2. It tracks
     // V(S) but is carried by the scheme, not recomputed from u.
     double stretchEnergy() const { return 0.5 * psi_ * psi_; }
+    // The stretch variable psi (n - 1/2), and the plate's stretch energy V
+    // recomputed from its shape at n, for tests: psi should stay near
+    // sqrt(2 V). Not for the audio thread (a full stress solve).
+    double stretchVariable() const { return psi_; }
+    double stressEnergyNow() {
+        return vonKarman_ ? airy_.stress(u_.data(), wx_.data(), wy_.data(), wc_.data(), params_.stretchModulus, static_cast<T*>(nullptr))
+                          : 0.0;
+    }
 
     void reset() {
         std::fill(u_.begin(), u_.end(), T(0));
@@ -827,7 +835,7 @@ private:
             !(p.hfDamping >= 0) || !(p.density > 0) || !(p.bendingStiffness >= 0) || !(p.stretchModulus >= 0) ||
             !(p.stretchLimit > 0))
             throw std::invalid_argument("invalid membrane parameters");
-        if (p.freeEdge ? !(p.waveSpeed == 0 && p.stretchModulus >= 0 && p.stressCoarsening >= 1 && p.bendingStiffness > 0 && p.poisson >= 0 &&
+        if (p.freeEdge ? !(p.waveSpeed == 0 && p.stretchModulus >= 0 && (p.stressCoarsening == 1 || p.stressCoarsening == 2) && p.bendingStiffness > 0 && p.poisson >= 0 &&
                            p.poisson < 0.5 && p.suspension >= 0 && p.suspensionDamping >= 0 && p.holdRadius >= 0 &&
                            p.holdRadius < p.radius && !(p.holdRadius > 0 && p.suspension > 0))
                        : !(p.waveSpeed > 0 && p.holdRadius == 0))
@@ -1359,7 +1367,7 @@ private:
     bool stretchOn_ = false;
     bool vonKarman_ = false; // a plate's in-plane stress, through the same scalar auxiliary variable as stretch
     double stressGamma_ = 0; // 1 / sqrt(2 V) at u[n]: g = gamma dV/du
-    AiryStress airy_;
+    AiryStress<T> airy_;
     // A free plate: Poisson's ratio, its masks and scratch (see buildPlate()),
     // and the cords on its whole-plate motions.
     bool free_ = false;

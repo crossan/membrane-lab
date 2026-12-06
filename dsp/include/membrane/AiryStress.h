@@ -18,22 +18,24 @@
 // Stretch) conserves energy exactly, whatever grid the stress is solved on:
 //
 //   - the second differences of u are the plate's masked ones (as in its
-//     bending energy): Dxx and Dyy at points with both neighbours on the
-//     plate, the twist C at cells with all four corners on it;
-//   - l(u, u) at a point is (2 Dxx u Dyy u - 1/2 sum of C^2 over the four
-//     cells round it) / h^4, which is the trilinear form
+//     bending energy): a = Dxx u and b = Dyy u at points with both
+//     neighbours on the plate, the twist C at cells with all four corners on
+//     it (by the cell's lower-left corner);
+//   - l(u, u) at a point is (2 a b - 1/2 sum of C^2 over the four cells
+//     round it) / h^4, the trilinear form
 //       T(phi, u, v) = sum_points phi (Dxx u Dyy v + Dyy u Dxx v) - 2 sum_cells avg(phi) C(u) C(v)
 //     at phi, u, u;
-//   - Phi is solved on a grid `coarsening` times coarser (the stress field is
-//     smooth), clamped (Phi = 0 off the plate, so lap Phi is taken over the
-//     plate and the ring of nodes round it), by a banded Cholesky factor
-//     built once per grid; l is brought to it by the restriction that is the
-//     area-weighted adjoint of bilinear interpolation, and Phi back by that
-//     interpolation;
-//   - the gradient of V at u is then -(1 / h^4) (Dxx^T(Phi Dyy u) + Dyy^T(Phi Dxx u) - 2 Dxy^T(avg(Phi) C)),
-//     per unit area.
+//   - Phi is solved on the plate's grid or one twice as coarse (the stress
+//     field is smooth; four times coarser was audibly worse), clamped (Phi = 0
+//     off the plate, so lap Phi is taken over the plate and the ring of nodes
+//     round it), by a banded Cholesky factor built once per grid. l is brought
+//     to it by the restriction that is the area-weighted adjoint of bilinear
+//     interpolation, and Phi back by that interpolation;
+//   - the gradient of V at u, per unit area, is then
+//       -(1 / h^4) (Dxx^T(Phi b) + Dyy^T(Phi a) - 2 Dxy^T(avg(Phi) C)).
 //
-// build() allocates; stress() allocates nothing.
+// The grid passes run in T, as the plate does; the solve in double (lap lap
+// is badly conditioned). build() allocates; stress() allocates nothing.
 
 #include <algorithm>
 #include <cmath>
@@ -43,60 +45,77 @@
 
 namespace membrane {
 
+template <typename T>
 class AiryStress {
 public:
     // The fine grid: n x n, plate points in rows [rowBegin[j], rowEnd[j]),
-    // spacing h. `coarsening` >= 1.
+    // spacing h; the masks of the plate's second differences. `coarsening`
+    // is 1 or 2.
     void build(std::size_t n, const std::vector<std::size_t>& rowBegin, const std::vector<std::size_t>& rowEnd, double h,
                int coarsening) {
-        if (coarsening < 1) throw std::invalid_argument("coarsening must be at least 1");
+        if (coarsening != 1 && coarsening != 2) throw std::invalid_argument("stress grid: coarsening must be 1 or 2");
         n_ = n;
         h_ = h;
         m_ = static_cast<std::size_t>(coarsening);
         H_ = h * static_cast<double>(m_);
         rowBegin_ = rowBegin;
         rowEnd_ = rowEnd;
-        auto onPlate = [&](long i, long j) {
-            return j >= 0 && j < static_cast<long>(n) && i >= static_cast<long>(rowBegin[j]) && i < static_cast<long>(rowEnd[j]);
-        };
-        // Coarse nodes: every m-th fine point, lined up on the centre.
+        // Coarse nodes: every m-th fine point, lined up on the centre, with a
+        // margin of two nodes all round (zero: off the plate) so stencils
+        // need no tests. Node (I, J) is fine point (origin + m (I - 2), ...).
         const long centre = static_cast<long>(n - 1) / 2;
         origin_ = static_cast<std::size_t>(centre % static_cast<long>(m_));
-        nc_ = (n - origin_ + m_ - 1) / m_;
-        unknown_.assign(nc_ * nc_, -1);
-        std::size_t count = 0;
-        for (std::size_t J = 0; J < nc_; ++J)
-            for (std::size_t I = 0; I < nc_; ++I)
-                if (onPlate(static_cast<long>(fine(I)), static_cast<long>(fine(J)))) unknown_[I + nc_ * J] = static_cast<long>(count++);
-        count_ = count;
-        // The band: unknowns are numbered row by row, and lap lap couples
-        // nodes up to two rows apart.
-        std::size_t band = 0;
-        for (std::size_t J = 0; J < nc_; ++J)
-            for (std::size_t I = 0; I < nc_; ++I) {
-                const long a = unknown_[I + nc_ * J];
-                if (a < 0) continue;
-                for (long dJ = 0; dJ <= 2; ++dJ)
+        const std::size_t inner = (n - origin_ + m_ - 1) / m_;
+        nc_ = inner + 4;
+        cBegin_.assign(nc_, 0);
+        cEnd_.assign(nc_, 0);
+        cFirst_.assign(nc_, 0);
+        count_ = 0;
+        for (std::size_t J = 2; J + 2 < nc_; ++J) {
+            const std::size_t j = fine(J);
+            if (j >= n || rowBegin[j] >= rowEnd[j]) continue;
+            // Coarse columns whose fine point is on the plate (a contiguous run).
+            std::size_t b = nc_, e = 0;
+            for (std::size_t I = 2; I + 2 < nc_; ++I) {
+                const std::size_t i = fine(I);
+                if (i >= rowBegin[j] && i < rowEnd[j]) { b = std::min(b, I); e = I + 1; }
+            }
+            if (b >= e) continue;
+            cBegin_[J] = b;
+            cEnd_[J] = e;
+            cFirst_[J] = count_;
+            count_ += e - b;
+        }
+        auto unknownAt = [&](std::size_t I, std::size_t J) -> long {
+            if (I >= cBegin_[J] && I < cEnd_[J]) return static_cast<long>(cFirst_[J] + I - cBegin_[J]);
+            return -1;
+        };
+        // The band: lap lap couples nodes up to two rows apart.
+        std::size_t band = 1;
+        for (std::size_t J = 2; J + 2 < nc_; ++J)
+            for (std::size_t I = cBegin_[J]; I < cEnd_[J]; ++I) {
+                const long a = unknownAt(I, J);
+                for (std::size_t dJ = 1; dJ <= 2; ++dJ)
                     for (long dI = -2; dI <= 2; ++dI) {
-                        const long b = unknownAt(static_cast<long>(I) + dI, static_cast<long>(J) + dJ);
+                        const long b = unknownAt(static_cast<std::size_t>(static_cast<long>(I) + dI), J + dJ);
                         if (b > a) band = std::max(band, static_cast<std::size_t>(b - a));
                     }
             }
         band_ = band;
         // B = L^T L, L the 5-point Laplacian / H^2 at every node on the plate
-        // or next to it (Phi = 0 off the plate). Stored as the lower band:
-        // B(a, a - k) at factor_[a * (band + 1) + k].
-        factor_.assign(count_ * (band_ + 1), 0.0);
+        // or next to it (Phi = 0 off the plate), accumulated as a dense band:
+        // B(a, c) for a - band <= c <= a at full_[a * (band + 1) + (c - a + band)].
+        std::vector<double> full(count_ * (band_ + 1), 0.0);
         const double inv = 1.0 / (H_ * H_);
-        for (long J = -1; J <= static_cast<long>(nc_); ++J)
-            for (long I = -1; I <= static_cast<long>(nc_); ++I) {
-                // Row of L at node (I, J): its unknowns and weights.
+        for (std::size_t J = 1; J + 1 < nc_; ++J)
+            for (std::size_t I = 1; I + 1 < nc_; ++I) {
                 long idx[5];
                 double w[5];
                 int k = 0;
                 const long offs[5][2] = {{0, 0}, {-1, 0}, {1, 0}, {0, -1}, {0, 1}};
                 for (int s = 0; s < 5; ++s) {
-                    const long b = unknownAt(I + offs[s][0], J + offs[s][1]);
+                    const long b = unknownAt(static_cast<std::size_t>(static_cast<long>(I) + offs[s][0]),
+                                             static_cast<std::size_t>(static_cast<long>(J) + offs[s][1]));
                     if (b < 0) continue;
                     idx[k] = b;
                     w[k] = (s == 0 ? -4.0 : 1.0) * inv;
@@ -104,161 +123,196 @@ public:
                 }
                 for (int p = 0; p < k; ++p)
                     for (int q = 0; q < k; ++q)
-                        if (idx[q] <= idx[p]) factor_[static_cast<std::size_t>(idx[p]) * (band_ + 1) + static_cast<std::size_t>(idx[p] - idx[q])] += w[p] * w[q];
+                        if (idx[q] <= idx[p])
+                            full[static_cast<std::size_t>(idx[p]) * (band_ + 1) + static_cast<std::size_t>(idx[q] - idx[p] + static_cast<long>(band_))] +=
+                                w[p] * w[q];
             }
-        // Banded Cholesky, in place: B = G G^T.
+        // Banded Cholesky, B = G G^T. Row a of G below the diagonal is kept
+        // contiguous, padded in front with zeros to the full band, so both
+        // substitutions are fixed-length vector loops: G(a, a - band + k) at
+        // lower_[a * band + k]; the diagonal's inverse in invDiag_.
+        lower_.assign(count_ * band_, 0.0);
+        upper_.assign(count_ * band_, 0.0);
+        invDiag_.assign(count_, 0.0);
+        auto G = [&](std::size_t a, std::size_t c) -> double& { return full[a * (band_ + 1) + (c + band_ - a)]; };
         for (std::size_t a = 0; a < count_; ++a) {
             const std::size_t lo = a > band_ ? a - band_ : 0;
-            for (std::size_t b = lo; b <= a; ++b) {
-                double sum = at(a, b);
-                const std::size_t from = std::max(lo, b > band_ ? b - band_ : 0);
-                for (std::size_t c = from; c < b; ++c) sum -= at(a, c) * at(b, c);
-                if (b == a) {
+            for (std::size_t c = lo; c <= a; ++c) {
+                double sum = G(a, c);
+                const std::size_t from = std::max(lo, c > band_ ? c - band_ : 0);
+                for (std::size_t d = from; d < c; ++d) sum -= G(a, d) * G(c, d);
+                if (c == a) {
                     if (!(sum > 0)) throw std::runtime_error("stress solve: matrix not positive definite");
-                    at(a, a) = std::sqrt(sum);
+                    G(a, a) = std::sqrt(sum);
                 } else {
-                    at(a, b) = sum / at(b, b);
+                    G(a, c) = sum / G(c, c);
                 }
             }
+            invDiag_[a] = 1.0 / G(a, a);
+            for (std::size_t c = lo; c < a; ++c) {
+                lower_[a * band_ + (c + band_ - a)] = G(a, c);
+                upper_[c * band_ + (a - c - 1)] = G(a, c); // G^T(c, a), a after c
+            }
         }
-        lFine_.assign(n * n, 0.0);
-        phiFine_.assign(n * n, 0.0);
-        cells_.assign(n * n, 0.0);
+        const std::size_t total = n * n;
+        for (auto* g : {&a_, &b_, &c_, &l_, &phiFine_, &p_, &q_, &e_}) g->assign(total, T(0));
+        x_.assign(band_ + count_ + band_, 0.0); // padded with zeros in front and behind
         rhs_.assign(count_, 0.0);
-        phi_.assign(count_, 0.0);
+        phiGrid_.assign(nc_ * nc_, T(0));
     }
 
     std::size_t unknowns() const { return count_; }
     std::size_t band() const { return band_; }
 
-    // V(u) for the masked second differences of u (see the top), and, if
-    // `gradient` is not null, dV/du per unit area at every plate point into
-    // it (zero elsewhere). s = E / rho_material. Allocates nothing.
-    template <typename T>
+    // V(u) (see the top), and, if `gradient` is not null, dV/du per unit area
+    // at every plate point into it. s = E / rho_material. Allocates nothing.
     double stress(const T* u, const T* wx, const T* wy, const T* wc, double s, T* gradient) {
         const std::size_t n = n_;
-        const double h4 = h_ * h_ * h_ * h_;
-        // The twist at each cell, by its lower-left corner.
-        for (std::size_t j = 1; j + 1 < n; ++j)
-            for (std::size_t i = rowBegin_[j]; i < rowEnd_[j]; ++i) {
-                const std::size_t c = i + n * j;
-                cells_[c] = static_cast<double>(wc[c]) * (static_cast<double>(u[c + n + 1]) - static_cast<double>(u[c + 1]) -
-                                                          static_cast<double>(u[c + n]) + static_cast<double>(u[c]));
+        const T invH4 = static_cast<T>(1.0 / (h_ * h_ * h_ * h_));
+        T* __restrict A = a_.data();
+        T* __restrict B = b_.data();
+        T* __restrict C = c_.data();
+        T* __restrict L = l_.data();
+        // a, b at points, C at cells.
+        for (std::size_t j = 1; j + 1 < n; ++j) {
+            const std::size_t row = j * n;
+            for (std::size_t c = row + rowBegin_[j], end = row + rowEnd_[j]; c < end; ++c) {
+                A[c] = wx[c] * (u[c - 1] - T(2) * u[c] + u[c + 1]);
+                B[c] = wy[c] * (u[c - n] - T(2) * u[c] + u[c + n]);
+                C[c] = wc[c] * (u[c + n + 1] - u[c + 1] - u[c + n] + u[c]);
             }
-        // l(u, u) at the plate's points.
-        for (std::size_t j = 1; j + 1 < n; ++j)
-            for (std::size_t i = rowBegin_[j]; i < rowEnd_[j]; ++i) {
-                const std::size_t c = i + n * j;
-                const double a = dxx(u, wx, c), b = dyy(u, wy, c);
-                const double t = cells_[c] * cells_[c] + cells_[c - 1] * cells_[c - 1] + cells_[c - n] * cells_[c - n] +
-                                 cells_[c - n - 1] * cells_[c - n - 1];
-                lFine_[c] = (2.0 * a * b - 0.5 * t) / h4;
+        }
+        // l(u, u) at the points.
+        for (std::size_t j = 1; j + 1 < n; ++j) {
+            const std::size_t row = j * n;
+            for (std::size_t c = row + rowBegin_[j], end = row + rowEnd_[j]; c < end; ++c) {
+                const T t = C[c] * C[c] + C[c - 1] * C[c - 1] + C[c - n] * C[c - n] + C[c - n - 1] * C[c - n - 1];
+                L[c] = (T(2) * A[c] * B[c] - T(0.5) * t) * invH4;
             }
-        // Restrict to the coarse grid: rhs = -(s / 2) R l.
-        const long m = static_cast<long>(m_);
-        const double norm = 1.0 / static_cast<double>(m * m * m * m);
-        for (std::size_t J = 0; J < nc_; ++J)
-            for (std::size_t I = 0; I < nc_; ++I) {
-                const long a = unknown_[I + nc_ * J];
-                if (a < 0) continue;
-                const long fi = static_cast<long>(fine(I)), fj = static_cast<long>(fine(J));
-                double sum = 0.0;
-                for (long dj = -(m - 1); dj <= m - 1; ++dj) {
-                    const long j = fj + dj;
-                    if (j < 1 || j + 1 >= static_cast<long>(n)) continue;
-                    for (long di = -(m - 1); di <= m - 1; ++di) {
-                        const long i = fi + di;
-                        if (i < static_cast<long>(rowBegin_[j]) || i >= static_cast<long>(rowEnd_[j])) continue;
-                        sum += static_cast<double>((m - std::labs(di)) * (m - std::labs(dj))) * lFine_[i + n * j];
-                    }
+        }
+        // Restrict: rhs = -(s / 2) R l.
+        const double scale = -0.5 * s;
+        if (m_ == 1) {
+            for (std::size_t J = 2; J + 2 < nc_; ++J) {
+                const std::size_t row = fine(J) * n;
+                for (std::size_t I = cBegin_[J]; I < cEnd_[J]; ++I)
+                    rhs_[cFirst_[J] + I - cBegin_[J]] = scale * static_cast<double>(L[row + fine(I)]);
+            }
+        } else { // tent weights (1 2 1) x (1 2 1) / 16
+            for (std::size_t J = 2; J + 2 < nc_; ++J) {
+                const std::size_t j = fine(J);
+                for (std::size_t I = cBegin_[J]; I < cEnd_[J]; ++I) {
+                    const std::size_t c = j * n + fine(I);
+                    auto h3 = [&](std::size_t k) { return L[k - 1] + T(2) * L[k] + L[k + 1]; };
+                    const T sum = h3(c - n) + T(2) * h3(c) + h3(c + n);
+                    rhs_[cFirst_[J] + I - cBegin_[J]] = scale * static_cast<double>(sum) * (1.0 / 16.0);
                 }
-                rhs_[a] = -0.5 * s * sum * norm;
             }
-        // Solve B phi = rhs: G y = rhs, then G^T phi = y.
+        }
+        // Solve B phi = rhs: G y = rhs, then G^T phi = y, both as dot products
+        // over a fixed band (rows of G^T stored after the diagonal in upper_).
+        const std::size_t band = band_;
+        double* __restrict x = x_.data() + band; // x[-band .. -1] are zero
+        const double* __restrict low = lower_.data();
         for (std::size_t a = 0; a < count_; ++a) {
-            double sum = rhs_[a];
-            const std::size_t lo = a > band_ ? a - band_ : 0;
-            const double* row = &factor_[a * (band_ + 1)];
-            for (std::size_t c = lo; c < a; ++c) sum -= row[a - c] * phi_[c];
-            phi_[a] = sum / row[0];
+            const double* __restrict r = low + a * band;
+            const double* __restrict xs = x + a - band;
+            double dot = 0.0;
+            {
+#if defined(__clang__)
+#pragma clang fp reassociate(on)
+#endif
+                for (std::size_t k = 0; k < band; ++k) dot += r[k] * xs[k];
+            }
+            x[a] = (rhs_[a] - dot) * invDiag_[a];
         }
+        const double* __restrict up = upper_.data();
         for (std::size_t a = count_; a-- > 0;) {
-            double sum = phi_[a];
-            const std::size_t hi = std::min(count_, a + band_ + 1);
-            for (std::size_t c = a + 1; c < hi; ++c) sum -= factor_[c * (band_ + 1) + (c - a)] * phi_[c];
-            phi_[a] = sum / factor_[a * (band_ + 1)];
+            const double* __restrict r = up + a * band;
+            const double* __restrict xs = x + a + 1;
+            double dot = 0.0;
+            {
+#if defined(__clang__)
+#pragma clang fp reassociate(on)
+#endif
+                for (std::size_t k = 0; k < band; ++k) dot += r[k] * xs[k];
+            }
+            x[a] = (x[a] - dot) * invDiag_[a];
         }
-        // V = -(1/4) <Phi, l>, area-weighted on the coarse grid.
+        // V = -(1/4) <Phi, R l>, area-weighted on the coarse grid.
         double v = 0.0;
-        for (std::size_t a = 0; a < count_; ++a) v += phi_[a] * rhs_[a];
-        v = -0.25 * (H_ * H_) * v / (-0.5 * s);
+        for (std::size_t a = 0; a < count_; ++a) v += x[a] * rhs_[a];
+        v *= -0.25 * (H_ * H_) / scale;
         if (!gradient) return v;
-        // Phi back on the fine grid, bilinearly.
-        for (std::size_t j = 1; j + 1 < n; ++j)
-            for (std::size_t i = rowBegin_[j]; i < rowEnd_[j]; ++i) phiFine_[i + n * j] = interpolate(i, j);
-        // The gradient: -(1 / h^4) (Dxx^T(Phi Dyy u) + Dyy^T(Phi Dxx u) - 2 Dxy^T(avg(Phi) C)).
-        // Products first, at points (lFine_ reused: Phi Dyy u; rhs of x in phiX) and cells.
-        for (std::size_t j = 1; j + 1 < n; ++j)
+        // Phi on the coarse grid (zero off the plate), then on the fine one.
+        T* __restrict P = phiGrid_.data();
+        for (std::size_t J = 2; J + 2 < nc_; ++J)
+            for (std::size_t I = cBegin_[J]; I < cEnd_[J]; ++I) P[I + nc_ * J] = static_cast<T>(x[cFirst_[J] + I - cBegin_[J]]);
+        T* __restrict F = phiFine_.data();
+        for (std::size_t j = 1; j + 1 < n; ++j) {
+            const std::size_t row = j * n;
+            if (m_ == 1) {
+                const std::size_t J = coarse(j);
+                for (std::size_t i = rowBegin_[j]; i < rowEnd_[j]; ++i) F[row + i] = P[coarse(i) + nc_ * J];
+                continue;
+            }
+            // Twice as coarse: fine (i, j) is between coarse nodes when i or j is off them.
+            const bool onRow = ((j - origin_) & 1) == 0;
+            const std::size_t J0 = coarse(j - (onRow ? 0 : 1));
+            const T* __restrict r0 = P + nc_ * J0;
+            const T* __restrict r1 = P + nc_ * (J0 + 1);
             for (std::size_t i = rowBegin_[j]; i < rowEnd_[j]; ++i) {
-                const std::size_t c = i + n * j;
-                const double p = phiFine_[c];
-                lFine_[c] = p * dyy(u, wy, c); // goes through Dxx^T
-                const double cell = cells_[c];
-                if (cell != 0.0) {
-                    const double avg = 0.25 * (p + phiFine_[c + 1] + phiFine_[c + n] + phiFine_[c + n + 1]);
-                    cells_[c] = avg * cell;
+                const bool onCol = ((i - origin_) & 1) == 0;
+                const std::size_t I0 = coarse(i - (onCol ? 0 : 1));
+                const T top = onCol ? r0[I0] : T(0.5) * (r0[I0] + r0[I0 + 1]);
+                if (onRow) {
+                    F[row + i] = top;
+                } else {
+                    const T bottom = onCol ? r1[I0] : T(0.5) * (r1[I0] + r1[I0 + 1]);
+                    F[row + i] = T(0.5) * (top + bottom);
                 }
             }
-        for (std::size_t j = 1; j + 1 < n; ++j)
-            for (std::size_t i = rowBegin_[j]; i < rowEnd_[j]; ++i) {
-                const std::size_t c = i + n * j;
-                // Dxx^T(f)_c = wx f at c-1, c, c+1 with weights 1, -2, 1.
-                const double xx = static_cast<double>(wx[c - 1]) * lFine_[c - 1] - 2.0 * static_cast<double>(wx[c]) * lFine_[c] +
-                                  static_cast<double>(wx[c + 1]) * lFine_[c + 1];
-                // Dyy^T(Phi Dxx u): the product taken on the fly.
-                auto py = [&](std::size_t k) { return static_cast<double>(wy[k]) * phiFine_[k] * dxx(u, wx, k); };
-                const double yy = py(c - n) - 2.0 * py(c) + py(c + n);
-                const double xy = cells_[c] - cells_[c - 1] - cells_[c - n] + cells_[c - n - 1];
-                gradient[c] = static_cast<T>(-(xx + yy - 2.0 * xy) / h4);
+        }
+        // Products: P' = Phi b (through Dxx^T; a and b carry their masks, so
+        // P' and Q' are zero where Dxx^T and Dyy^T must not reach), Q' = Phi a,
+        // E = avg(Phi) C at cells.
+        T* __restrict Pp = p_.data();
+        T* __restrict Qp = q_.data();
+        T* __restrict E = e_.data();
+        for (std::size_t j = 1; j + 1 < n; ++j) {
+            const std::size_t row = j * n;
+            for (std::size_t c = row + rowBegin_[j], end = row + rowEnd_[j]; c < end; ++c) {
+                Pp[c] = wx[c] * F[c] * B[c];
+                Qp[c] = wy[c] * F[c] * A[c];
+                E[c] = T(0.25) * (F[c] + F[c + 1] + F[c + n] + F[c + n + 1]) * C[c];
             }
+        }
+        // gradient = -(Dxx^T P' + Dyy^T Q' - 2 Dxy^T E) / h^4.
+        const T g = -invH4;
+        for (std::size_t j = 1; j + 1 < n; ++j) {
+            const std::size_t row = j * n;
+            for (std::size_t c = row + rowBegin_[j], end = row + rowEnd_[j]; c < end; ++c) {
+                const T xx = Pp[c - 1] - T(2) * Pp[c] + Pp[c + 1];
+                const T yy = Qp[c - n] - T(2) * Qp[c] + Qp[c + n];
+                const T xy = E[c] - E[c - 1] - E[c - n] + E[c - n - 1];
+                gradient[c] = g * (xx + yy - T(2) * xy);
+            }
+        }
         return v;
     }
 
 private:
-    std::size_t fine(std::size_t I) const { return origin_ + m_ * I; }
-    long unknownAt(long I, long J) const {
-        if (I < 0 || J < 0 || I >= static_cast<long>(nc_) || J >= static_cast<long>(nc_)) return -1;
-        return unknown_[static_cast<std::size_t>(I) + nc_ * static_cast<std::size_t>(J)];
-    }
-    double& at(std::size_t a, std::size_t b) { return factor_[a * (band_ + 1) + (a - b)]; }
-    template <typename T>
-    static double dxx(const T* u, const T* wx, std::size_t c) {
-        return static_cast<double>(wx[c]) * (static_cast<double>(u[c - 1]) - 2.0 * static_cast<double>(u[c]) + static_cast<double>(u[c + 1]));
-    }
-    template <typename T>
-    double dyy(const T* u, const T* wy, std::size_t c) const {
-        return static_cast<double>(wy[c]) *
-               (static_cast<double>(u[c - n_]) - 2.0 * static_cast<double>(u[c]) + static_cast<double>(u[c + n_]));
-    }
-    // Phi at fine point (i, j), bilinearly from the coarse nodes round it.
-    double interpolate(std::size_t i, std::size_t j) const {
-        const long m = static_cast<long>(m_);
-        const long ri = static_cast<long>(i) - static_cast<long>(origin_), rj = static_cast<long>(j) - static_cast<long>(origin_);
-        const long I0 = ri >= 0 ? ri / m : (ri - m + 1) / m, J0 = rj >= 0 ? rj / m : (rj - m + 1) / m;
-        const double fx = static_cast<double>(ri - I0 * m) / static_cast<double>(m), fy = static_cast<double>(rj - J0 * m) / static_cast<double>(m);
-        auto val = [&](long I, long J) {
-            const long a = unknownAt(I, J);
-            return a < 0 ? 0.0 : phi_[static_cast<std::size_t>(a)];
-        };
-        return (1.0 - fy) * ((1.0 - fx) * val(I0, J0) + fx * val(I0 + 1, J0)) + fy * ((1.0 - fx) * val(I0, J0 + 1) + fx * val(I0 + 1, J0 + 1));
-    }
+    std::size_t fine(std::size_t I) const { return origin_ + m_ * (I - 2); }
+    std::size_t coarse(std::size_t i) const { return (i - origin_) / m_ + 2; }
 
     std::size_t n_ = 0, m_ = 1, nc_ = 0, origin_ = 0, count_ = 0, band_ = 0;
     double h_ = 0, H_ = 0;
     std::vector<std::size_t> rowBegin_, rowEnd_;
-    std::vector<long> unknown_;  // coarse node -> unknown, -1 off the plate
-    std::vector<double> factor_; // the lower band of B's Cholesky factor
-    std::vector<double> lFine_, phiFine_, cells_, rhs_, phi_;
+    std::vector<std::size_t> cBegin_, cEnd_, cFirst_; // coarse rows: plate nodes [begin, end), first unknown
+    std::vector<double> lower_, upper_, invDiag_;      // G below the diagonal, G^T above it (padded rows), 1 / diagonal
+    std::vector<double> x_, rhs_;                      // the solve: band zeros, then the unknowns
+    std::vector<T> a_, b_, c_, l_, phiFine_, p_, q_, e_; // fine-grid fields
+    std::vector<T> phiGrid_;                           // Phi on the coarse grid, zero off the plate
 };
 
 } // namespace membrane
