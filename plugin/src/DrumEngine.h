@@ -935,11 +935,16 @@ private:
     }
 
     // What the notes ask of the bow: force (N), 0 with no key held, and speed (m/s).
+    // On a plate the bow presses kPlateBowScale times harder: a plate is
+    // tens of times heavier than a head, and at Bow Force's default (10 N)
+    // it would hardly speak.
     double bowForceWanted() const {
-        const double hand = handHeld_ ? values_[kBowForce] : 0.0;
+        const double force = values_[kBowForce] * (plate() ? kPlateBowScale : 1.0);
+        const double hand = handHeld_ ? force : 0.0;
         if (heldCount_ == 0) return hand;
-        return std::max(hand, values_[kBowForce] * (pressure_ >= 0.0 ? pressure_ : std::max(held_[heldCount_ - 1].velocity, 0.02)));
+        return std::max(hand, force * (pressure_ >= 0.0 ? pressure_ : std::max(held_[heldCount_ - 1].velocity, 0.02)));
     }
+    static constexpr double kPlateBowScale = 3.0;
     double bowSpeedWanted() const {
         if (handHeld_) return handSpeed_;
         return values_[kBowSpeed] * (brightness_ >= 0.0 ? 2.0 * brightness_ : 1.0);

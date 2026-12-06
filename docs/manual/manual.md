@@ -242,7 +242,7 @@ device's header. See the Actuator appendix.
 | Parameter | Range | Default | What it does |
 | --- | --- | --- | --- |
 | Exciter | Mallet, Bow, Mallet + Bow | Mallet | What a note does: strike, bow while the key is held, or strike and then bow. |
-| Bow Force | 0.1–50 N | 10 N | How hard the bow presses at full velocity or full pressure. |
+| Bow Force | 0.1–50 N | 10 N | How hard the bow presses at full velocity or full pressure. On a plate it presses three times as hard. |
 | Bow Speed | 0.01–2 m/s | 0.2 m/s | How fast it is drawn. MPE Y (slide) moves it from 0 to twice this. |
 | Bow Position | 0–100% of the radius | 0% | Where it passes through the head, from the centre. 100% is the edge: a drum's rim hardly moves there, a plate's edge moves most. |
 | Bow Angle | 0–360° | 0° | Where round the drum. |
@@ -406,8 +406,8 @@ second, so idle instances cost almost nothing.
 - **Bell plate:** Head Plate, Size 10 cm, Plate Material Steel, Plate
   Thickness 3 mm, Plate Decay 8 s, Strike Position 50%.
 - **Bowed plate:** Head Plate, Plate Mount Stand, Exciter Bow, Bow
-  Position 100%, Bow Force 30 N: bowed at the edge, as players bow a
-  cymbal. Hold the note. More force sounds louder, up to about 30 N.
+  Position 100%: bowed at the edge, as players bow a cymbal. Hold the
+  note.
 - **Rattling plate:** Head Plate, Marble Mass 5 g, then hit it.
 - **Tuned plates:** Head Plate, Key Tracking 100%: each key makes the plate
   stiffer or softer.

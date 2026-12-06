@@ -70,8 +70,9 @@ when you switch to Membrane.
 Everything else still plays it. The mallet hits it: a soft, heavy beater
 stays on the metal longer, so it sets off fewer of the high rings. The bow, at the edge of
 a plate on a stand, makes it sing as long as you hold the note, as players
-bow a cymbal. A plate is much heavier than a drum head, so it needs a firmer
-bow: try 30 N. Bow Position 100% is the edge. The bow touches the grid point
+bow a cymbal. A plate is much heavier than a drum head, so on a plate the bow
+presses three times as hard as Bow Force says: the default 10 N is enough
+to make it sing. Bow Position 100% is the edge. The bow touches the grid point
 nearest it, so on a coarse plate grid the last few percent all land on the
 same edge point. The actuator drives it with audio, the marble rattles on it and
 the snares buzz against it.

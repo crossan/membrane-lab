@@ -81,7 +81,7 @@ it for each package, so reports name the build.
 | Actuator Preload | −5 (a gap) to 5 mm (pressed on) | 0.5 mm | at once, smoothly |
 | Actuator Resonance | 20–1000 Hz | 100 Hz | at once |
 | Exciter | Mallet, Bow, Mallet + Bow | Mallet | at once (puts the bow on or takes it off) |
-| Bow Force | 0.1–50 N at full velocity or pressure | 10 N | at once, eased |
+| Bow Force | 0.1–50 N at full velocity or pressure (three times that on a plate) | 10 N | at once, eased |
 | Bow Speed | 0.01–2 m/s (MPE Y at its middle) | 0.2 m/s | at once, eased |
 | Bow Position | 0–100% of the radius (100% the edge) | 0% | at once (moves it there) |
 | Bow Angle | 0–360° from the strike line | 0° | at once (moves it there) |

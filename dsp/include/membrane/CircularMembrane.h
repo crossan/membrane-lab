@@ -65,6 +65,8 @@
 // u[n+1] without them, the connections read it (average) and push forces
 // into it (push), and endStep() advances time. See Drum.h.
 
+#include "AiryStress.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -93,6 +95,9 @@ struct MembraneParams {
     double suspensionDamping = 0.3; // the cords' damping ratio
     double holdRadius = 0.0;     // m: a free plate clamped at its centre, as on a stand: the points this close
                                  // to the centre stay still (at least the centre point). 0 = not held. Not with cords
+    // On a free plate, stretchModulus is E / rho_material (m^2/s^2) and turns on its in-plane stress (von
+    // Karman: the tam-tam's swell), solved on a grid this many times coarser. See AiryStress.h.
+    int stressCoarsening = 2;
 };
 
 
@@ -221,6 +226,7 @@ public:
             if (begin < end) { lapBegin_[j] = begin; lapEnd_[j] = end; }
         }
         buildPlate();
+        if (vonKarman_) airy_.build(n_, rowBegin_, rowEnd_, h_, p.stressCoarsening);
         setPickup(0.3, 0.2);
     }
 
@@ -237,6 +243,9 @@ public:
         unscaled.gridScale = 1.0;
         if (p.sampleRate != params_.sampleRate || cells_ > cellsFor(unscaled) || p.freeEdge != params_.freeEdge ||
             p.holdRadius != params_.holdRadius)
+            return false;
+        if (p.freeEdge && (p.stretchModulus > 0) != (params_.stretchModulus > 0)) return false; // the stress solve is built per grid
+        if (p.freeEdge && p.stretchModulus > 0 && (p.radius != params_.radius || p.stressCoarsening != params_.stressCoarsening))
             return false;
         params_ = p;
         h_ = 2.0 * p.radius / cells_;
@@ -696,6 +705,10 @@ public:
                 if (damped) plateUpdate<true, false>(); else plateUpdate<false, false>();
             }
             if (!held_.empty()) holdCentre();
+            if (vonKarman_) {
+                stressForce();
+                prepareStretch();
+            }
             return;
         }
         // Without high-frequency damping the L(u[n-1]) term is multiplied by
@@ -814,7 +827,7 @@ private:
             !(p.hfDamping >= 0) || !(p.density > 0) || !(p.bendingStiffness >= 0) || !(p.stretchModulus >= 0) ||
             !(p.stretchLimit > 0))
             throw std::invalid_argument("invalid membrane parameters");
-        if (p.freeEdge ? !(p.waveSpeed == 0 && p.stretchModulus == 0 && p.bendingStiffness > 0 && p.poisson >= 0 &&
+        if (p.freeEdge ? !(p.waveSpeed == 0 && p.stretchModulus >= 0 && p.stressCoarsening >= 1 && p.bendingStiffness > 0 && p.poisson >= 0 &&
                            p.poisson < 0.5 && p.suspension >= 0 && p.suspensionDamping >= 0 && p.holdRadius >= 0 &&
                            p.holdRadius < p.radius && !(p.holdRadius > 0 && p.suspension > 0))
                        : !(p.waveSpeed > 0 && p.holdRadius == 0))
@@ -932,7 +945,8 @@ private:
         beta_ = params_.stretchModulus / (4.0 * pi * params_.radius * params_.radius);
         limit_ = params_.stretchLimit * params_.waveSpeed * params_.waveSpeed;
         gamma_ = -std::sqrt(2.0 * beta_) / (h_ * h_); // g = gamma L(u), at rest; prepareStretch() updates it
-        stretchOn_ = beta_ > 0.0;
+        vonKarman_ = params_.freeEdge && params_.stretchModulus > 0.0;
+        stretchOn_ = vonKarman_ || (!params_.freeEdge && beta_ > 0.0);
         free_ = params_.freeEdge;
         nu_ = static_cast<T>(params_.poisson);
         const double w = 2.0 * pi * params_.suspension;
@@ -997,7 +1011,25 @@ private:
     // psi from the state, for when u changes other than by stepping (a new
     // shape, a new grid, a new beta): at n - 1/2, from S at n - 1 and n.
     void syncStretch() {
+        if (vonKarman_) {
+            const double s = params_.stretchModulus;
+            const double a = airy_.stress(u_.data(), wx_.data(), wy_.data(), wc_.data(), s, static_cast<T*>(nullptr));
+            const double b = airy_.stress(u1_.data(), wx_.data(), wy_.data(), wc_.data(), s, static_cast<T*>(nullptr));
+            psi_ = 0.5 * (std::sqrt(2.0 * std::max(a, 0.0)) + std::sqrt(2.0 * std::max(b, 0.0)));
+            return;
+        }
         psi_ = stretchOn_ ? 0.5 * (psiOf(bulgeOf(u_)) + psiOf(bulgeOf(u1_))) : 0.0;
+    }
+
+    // The plate's in-plane stress at u[n]: dV/du into lapU_ (zero where the
+    // plate is held) and gamma = 1 / sqrt(2 V), so g = gamma lapU_ = d sqrt(2 V) / du.
+    void stressForce() {
+        const double v = airy_.stress(u_.data(), wx_.data(), wy_.data(), wc_.data(), params_.stretchModulus, lapU_.data());
+        if (!held_.empty())
+            for (std::size_t j = holdLo_; j < holdHi_; ++j)
+                for (std::size_t i = holdLo_; i < holdHi_; ++i)
+                    if (held_[i + n_ * j]) lapU_[i + n_ * j] = T(0);
+        stressGamma_ = v > 0.0 ? 1.0 / std::sqrt(2.0 * v) : 0.0;
     }
 
     // sum w L(u[n]) over a patch: <J, g> / gamma.
@@ -1045,7 +1077,7 @@ private:
         }
         lapSum_ = lsum;
         // S at n is -<u, L(u)> (u is zero outside the drum: summation by parts).
-        gamma_ = gammaAt(-qu0);
+        gamma_ = vonKarman_ ? stressGamma_ : gammaAt(-qu0);
         const double area = h_ * h_;
         sav_.c = k_ * k_ * static_cast<double>(invDenom_);
         sav_.gg = area * gamma_ * gamma_ * qq;
@@ -1325,6 +1357,9 @@ private:
     // and the scalars of the step in progress.
     double beta_ = 0, limit_ = 1, gamma_ = 0, psi_ = 0;
     bool stretchOn_ = false;
+    bool vonKarman_ = false; // a plate's in-plane stress, through the same scalar auxiliary variable as stretch
+    double stressGamma_ = 0; // 1 / sqrt(2 V) at u[n]: g = gamma dV/du
+    AiryStress airy_;
     // A free plate: Poisson's ratio, its masks and scratch (see buildPlate()),
     // and the cords on its whole-plate motions.
     bool free_ = false;

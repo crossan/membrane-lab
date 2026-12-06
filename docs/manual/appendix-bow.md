@@ -110,4 +110,5 @@ whatever the size of the drum.
 - A metal plate (Head Type Plate) is bowed best at its edge, on a stand
   (Plate Mount Stand). Hung on its cords, the bow mostly pushes the whole
   plate away rather than making it ring. A plate is much heavier than a
-  head, so it needs more force: about 30 N.
+  head, so on a plate the bow presses three times as hard as Bow Force
+  says.

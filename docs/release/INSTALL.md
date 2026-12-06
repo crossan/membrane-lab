@@ -7,22 +7,16 @@ about anything that sounds wrong, crashes, or is confusing.
 
 ## New in this version
 
-- **A plate on a stand.** The plate has a new **Mount** knob: **Hung** (on
-  cords, like a gong, as before) or **Stand** (clamped at its centre, like
-  a cymbal). The clamp is drawn in the middle of the picture. A plate on a
-  stand rings lower and differently from a hung one.
-- **Bowing a plate works much better on a stand.** Hung, the bow mostly
-  pushed the whole plate along instead of making it ring, which is why it
-  was hard to get much sound. On a stand, bowed at the edge with Bow Force
-  around 30 N, it sings. Try the "Bowed plate" in the manual's Things to
-  try.
-- **Bow Position now reaches the edge (100%)**, where a plate moves most.
+- **Bowing a plate needs less force.** On a plate, the bow now presses
+  three times as hard as Bow Force says, so the default 10 N makes a plate
+  on a stand sing, about as 30 N did in 0.8.0. Drum heads are unchanged.
 
-Version 0.7.0 brought the metal plate; 0.6.0 the bottom head, snares
-underneath it and a Grid Budget that counts everything; 0.5.0 the ringing
-shell and the bigger window; 0.4.0 the snares, bowing with the mouse and the
-moving head in Logic; 0.3.0 the window; 0.2.0 the bow, Size Tracking and the
-safety limiter. The manual covers them all.
+Version 0.8.0 brought the plate on a stand and Bow Position to the edge;
+0.7.0 the metal plate; 0.6.0 the bottom head, snares underneath it and a
+Grid Budget that counts everything; 0.5.0 the ringing shell and the bigger
+window; 0.4.0 the snares, bowing with the mouse and the moving head in
+Logic; 0.3.0 the window; 0.2.0 the bow, Size Tracking and the safety
+limiter. The manual covers them all.
 
 If you installed an earlier version, follow "Updating" below.
 

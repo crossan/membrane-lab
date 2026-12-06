@@ -1063,7 +1063,7 @@ void plateInTheDrum() {
         return std::make_pair(std::sqrt(sum / (out.size() - out.size() / 3)), head->heldPoints() > 0 && head->params().suspension == 0.0);
     };
     const auto hung = bowedRinging(0.0), stand = bowedRinging(1.0);
-    std::printf("      bowed at the edge, 30 N: hung %.1f dB, on a stand %.1f dB\n", 20.0 * std::log10(hung.first), 20.0 * std::log10(stand.first));
+    std::printf("      bowed at the edge, 30 N (x3 on a plate): hung %.1f dB, on a stand %.1f dB\n", 20.0 * std::log10(hung.first), 20.0 * std::log10(stand.first));
     check(stand.second && !hung.second && stand.first > 3.0 * hung.first, "on a stand it is held, and rings under the bow (ratio to hung)",
           stand.first / hung.first);
     // And back: the drum returns, with its air, bottom head and shell.

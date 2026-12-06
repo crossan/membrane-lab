@@ -1018,6 +1018,57 @@ void bowedHeldPlateRings() {
           ringing[1] / ringing[0]);
 }
 
+// The tam-tam's in-plane stress (von Karman, AiryStress.h): energy holds
+// with it on, a hard mallet and the cords, on a fine and a coarse stress grid.
+void vonKarmanEnergyIsConserved() {
+    for (int coarse : {1, 2}) {
+        auto p = freePlate();
+        p.sampleRate = 48000.0;
+        p.radius = 0.2;
+        p.suspension = 3.0;
+        p.suspensionDamping = 0.0;
+        p.stretchModulus = 100e9 / 8600.0; // bronze, E / rho
+        p.stressCoarsening = coarse;
+        Rig<double> rig(p);
+        membrane::MalletParams hard;
+        hard.stiffness = 1e9;
+        hard.mass = 0.3;
+        rig.drum.hitMallet(0.3, 0.1, 8.0, hard);
+        rig.drum.step();
+        const double e0 = rig.drum.totalEnergy();
+        double worst = 0.0, stretch = 0.0;
+        for (int n = 0; n < 12000; ++n) {
+            rig.drum.step();
+            worst = std::max(worst, std::fabs(rig.drum.totalEnergy() - e0) / e0);
+            stretch = std::max(stretch, rig.head.stretchEnergy() / e0);
+        }
+        std::printf("      stress grid 1/%d: up to %.1f%% of the energy in the stretch\n", coarse, 100.0 * stretch);
+        check(worst < 1e-9 && stretch > 1e-3, coarse == 1 ? "von Karman plate: energy holds, fine stress grid"
+                                                          : "von Karman plate: energy holds, stress on a grid 2x coarser",
+              worst);
+    }
+}
+
+// A gentle hit hardly stretches the plate: it sounds as the linear plate does.
+void vonKarmanGentleIsLinear() {
+    auto p = freePlate();
+    p.sampleRate = 48000.0;
+    p.radius = 0.2;
+    p.t60 = 5.0;
+    auto q = p;
+    q.stretchModulus = 100e9 / 8600.0;
+    membrane::CircularMembrane<double> lin(p), vk(q);
+    lin.strike(0.3, 0.1, 0.02, 1e-4);
+    vk.strike(0.3, 0.1, 0.02, 1e-4);
+    double diff = 0.0, ref = 0.0;
+    for (int n = 0; n < 24000; ++n) {
+        const double a = lin.step(), b = vk.step();
+        diff += (a - b) * (a - b);
+        ref += a * a;
+    }
+    check(std::sqrt(diff / ref) < 1e-3, "von Karman plate: a gentle hit sounds as the linear one (rms difference)", std::sqrt(diff / ref));
+}
+
 void plateFloatStaysStable() {
     auto p = freePlate();
     p.sampleRate = 48000.0;
@@ -1965,6 +2016,8 @@ int main() {
     plateLossyEnergyNeverIncreases();
     plateHangsStill();
     plateFloatStaysStable();
+    vonKarmanEnergyIsConserved();
+    vonKarmanGentleIsLinear();
     heldPlateEnergyIsConserved();
     bowedHeldPlateRings();
     marbleEnergyIsConserved();
