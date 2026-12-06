@@ -736,6 +736,15 @@ public:
     }
     bool on() const { return on_; }
 
+    // Slide the bow to (x, y) on the same head while it plays: only where it
+    // touches changes; the rod keeps its motion and the friction its state,
+    // so a glide in small steps is smooth (place() starts the bow afresh).
+    void moveTo(CircularMembrane<T>& head, double x, double y) {
+        if (!on_) return;
+        x_ = x;
+        y_ = y;
+        head.makePatch(x_, y_, params_.width, patch_);
+    }
     // Onto another grid (or the same one retuned): the rod moves with the head there.
     void attach(CircularMembrane<T>& head) {
         if (!on_) return;
@@ -1404,6 +1413,8 @@ public:
     // A bow at x, y (units of the radius), or moved there; see Bow.
     void setBow(double x, double y, const BowParams& b = BowParams{}) { bow_.place(*head_, x, y, b); }
     void setBowParams(const BowParams& b) { bow_.setParams(b); }
+    // Slide the bow while it plays (see Bow::moveTo).
+    void moveBow(double x, double y) { bow_.moveTo(*head_, x, y); }
     void removeBow() { bow_.remove(); }
     const Bow<T>& bowing() const { return bow_; }
     // How hard the bow presses (N) and how fast it moves along u (m/s), for the

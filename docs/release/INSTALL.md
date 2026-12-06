@@ -7,14 +7,14 @@ about anything that sounds wrong, crashes, or is confusing.
 
 ## New in this version
 
-- **Bowing with the mouse can be recorded.** When you hold and move the bow
-  marker, Membrane now sends your hand's bowing to the host as a parameter,
-  **Bow Hand**, beside Bow Position and Bow Angle, so it can be recorded as
-  automation: in Logic, set the track's automation mode to Touch or Latch
-  before you play. Before, only the bow's position was sent, so playback
-  didn't bow.
+- **Bow Smoothing**, a new knob in the Bow card. Moving the bow marker with
+  the mouse, or automation that moves the bow in steps, can add a clicky
+  edge to the sound. Bow Smoothing glides the bow to each new place over up
+  to 100 ms; around 20–30 ms smooths out mouse drags. It starts off, so the
+  bow behaves as before until you raise it.
 
-Version 0.9.0 brought Plate Swell (the tam-tam), the bow pressing three times
+Version 0.10.0 brought Bow Hand, so bowing with the mouse records as
+automation; 0.9.0 Plate Swell (the tam-tam), the bow pressing three times
 as hard on a plate, and the maker's name moamusic; 0.8.0 the plate on a stand
 and Bow Position to the edge;
 0.7.0 the metal plate; 0.6.0 the bottom head, snares underneath it and a

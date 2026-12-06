@@ -100,6 +100,7 @@ enum ParamId : uint32_t {
     kPlateMount = 58,
     kPlateSwell = 59,
     kBowHand = 60,
+    kBowSmoothing = 61,
     kParamCount
 };
 
@@ -213,6 +214,9 @@ inline constexpr ParamSpec kParams[kParamCount] = {
     // presses with Bow Force and draws at this speed, m/s. The window writes it while you drag the
     // bow, so a host records hand bowing as automation. A still hand is kHandStill.
     {kBowHand, "Bow Hand", "Bow", 0.0, 2.0, 0.0, Applies::Live},
+    // How the bow follows where it is sent and how fast it is drawn: 0 = at once (a mouse's steps
+    // click on the head), more glides there over this time constant, ms.
+    {kBowSmoothing, "Bow Smoothing", "Bow", 0.0, 100.0, 0.0, Applies::Live},
 };
 
 // Plate metals: Young's modulus (Pa), density (kg/m^3), Poisson's ratio.
@@ -278,7 +282,8 @@ public:
         asleep_ = true;
         updateGrid(true); // the bottom head, and the budget with the snares and the shell counted
         bowEase_ = 1.0 - std::exp(-1.0 / (kBowEaseTime * sampleRate_));
-        bowForce_ = bowSpeed_ = 0.0;
+        bowForce_ = bowSpeed_ = glideSpeed_ = 0.0;
+        setBowGlide();
         limitGain_ = 1.0f;
         limitRelease_ = static_cast<float>(1.0 - std::exp(-1.0 / (kLimitRelease * sampleRate_)));
         gridPending_ = false;
@@ -355,6 +360,7 @@ public:
         case kExciter:
         case kBowPos:
         case kBowAngle: applyBow(true); break;
+        case kBowSmoothing: setBowGlide(); break;
         case kBowRod: applyBow(false); break;
         case kSnarePress:
         case kSnareStrands:
@@ -547,7 +553,7 @@ public:
             const double force = values_[kActDrive];
             for (uint32_t n = done; n < end; ++n) {
                 if (driven) scene_->drive(force * side(sideLeft, sideRight, n));
-                if (bowed) easeBow(bowTarget, speedTarget);
+                if (bowed) easeBow(bowTarget, glideBow(speedTarget));
                 const float head = scene_->step();
                 const float mic = port ? portGain * static_cast<float>(air.portVelocity()) : 0.0f; // the same frame
                 float l = head + mic, r = drum.velocityAt(right_) + mic;
@@ -948,12 +954,39 @@ private:
         }
         BowParams b;
         b.rodMass = values_[kBowRod] * 1e-3;
-        if (place || !scene_->bowing().on()) {
-            const double r = values_[kBowPos], angle = values_[kBowAngle] * kDegree;
-            scene_->setBow(r * std::cos(angle), r * std::sin(angle), b);
+        const double r = values_[kBowPos], angle = values_[kBowAngle] * kDegree;
+        bowToX_ = r * std::cos(angle);
+        bowToY_ = r * std::sin(angle);
+        if (!scene_->bowing().on() || (place && bowGlide_ >= 1.0)) { // new, or no smoothing: there at once
+            scene_->setBow(bowToX_, bowToY_, b);
+            bowX_ = bowToX_;
+            bowY_ = bowToY_;
         } else {
-            scene_->setBowParams(b);
+            scene_->setBowParams(b); // with smoothing, render() slides it there
         }
+    }
+    // Bow Smoothing as a per-sample step: 1 = at once.
+    void setBowGlide() {
+        const double tau = values_[kBowSmoothing] * 1e-3;
+        bowGlide_ = tau > 0.0 ? 1.0 - std::exp(-1.0 / (tau * sampleRate_)) : 1.0;
+    }
+    // One sample of the glide: the bow's place and the speed asked of it
+    // move bowGlide_ of the way to where they are sent.
+    double glideBow(double speedTarget) {
+        if (bowGlide_ >= 1.0) return speedTarget;
+        const double dx = bowToX_ - bowX_, dy = bowToY_ - bowY_;
+        if (dx != 0.0 || dy != 0.0) {
+            if (dx * dx + dy * dy < 1e-12) { // close enough: there
+                bowX_ = bowToX_;
+                bowY_ = bowToY_;
+            } else {
+                bowX_ += bowGlide_ * dx;
+                bowY_ += bowGlide_ * dy;
+            }
+            scene_->moveBow(bowX_, bowY_);
+        }
+        glideSpeed_ += bowGlide_ * (speedTarget - glideSpeed_);
+        return glideSpeed_;
     }
 
     // What the notes ask of the bow: force (N), 0 with no key held, and speed (m/s).
@@ -1160,6 +1193,9 @@ private:
     double pressure_ = -1.0, brightness_ = -1.0; // the newest note's, 0..1; -1 until it sends one
     double bowForce_ = 0.0, bowSpeed_ = 0.0;     // N, m/s, eased
     double bowEase_ = 1.0;                       // per sample
+    double bowGlide_ = 1.0;                      // Bow Smoothing, per sample (1 = none)
+    double bowX_ = 0, bowY_ = 0, bowToX_ = 0, bowToY_ = 0; // the bow's place and where it is sent, in radii
+    double glideSpeed_ = 0.0;                    // the speed asked of the bow, smoothed
     float limitGain_ = 1.0f, limitRelease_ = 1.0f, minLimitGain_ = 1.0f;
 };
 

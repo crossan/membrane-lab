@@ -87,6 +87,7 @@ it for each package, so reports name the build.
 | Bow Angle | 0–360° from the strike line | 0° | at once (moves it there) |
 | Bow Rod Mass | 0 (bare head) – 50 g | 5 g | at once |
 | Bow Hand | off (0), or 0–2 m/s: the window's hand on the bow marker, pressing with Bow Force and drawing at this speed (a still hand is 0.001) | off | at once; the window writes it in the drag's gesture, so hosts record it |
+| Bow Smoothing | off (0), or up to 100 ms: a one-pole glide of the bow's place (Bow Position, Bow Angle), its speed following with the same time | off | at once |
 | Size Tracking | 0–100% of a semitone per key | 0% | at once |
 | Snare Press | 0 (off) – 20 N, all the wires together | 0 | at once (puts them on or takes them off) |
 | Snare Strands | 4–24 | 8 | at once |

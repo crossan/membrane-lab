@@ -1173,6 +1173,38 @@ void handBowPlays() {
     check(std::fabs(e.bowForce() - 10.0) < 1e-3 && e.bowSpeed() < 0.01, "a still hand presses without drawing (m/s)", e.bowSpeed());
 }
 
+// Bow Smoothing: a jump of Bow Position mid-stroke kicks the head (a click)
+// at 0; with smoothing the bow glides there and the kick is far smaller.
+void bowSmoothingGlides() {
+    auto jump = [](double smoothing, double& reachedX) {
+        DrumEngine e;
+        e.activate(48000.0);
+        e.setParam(membrane::kExciter, 1.0);
+        e.setParam(membrane::kBowSmoothing, smoothing);
+        e.setParam(membrane::kBowHand, 0.3);
+        renderSeconds(e, 0.5);
+        const auto before = renderSeconds(e, 0.01);
+        e.setParam(membrane::kBowPos, 0.6);
+        const auto after = renderSeconds(e, 0.01);
+        renderSeconds(e, 0.5);
+        reachedX = e.scene()->bowing().x();
+        auto edge = [](const std::vector<float>& y) { // the top end: the second difference
+            double s = 0.0;
+            for (std::size_t n = 2; n < y.size(); ++n) {
+                const double d = y[n] - 2.0 * y[n - 1] + y[n - 2];
+                s += d * d;
+            }
+            return std::sqrt(s / (y.size() - 2));
+        };
+        return edge(after) / edge(before);
+    };
+    double atOnce = 0.0, glided = 0.0;
+    const double click = jump(0.0, atOnce), smooth = jump(30.0, glided);
+    std::printf("      Bow Position 0 -> 60%% mid-stroke: top end after / before %.1f at once, %.2f with 30 ms\n", click, smooth);
+    check(click > 2.0 * smooth && std::fabs(atOnce - 0.6) < 1e-9 && std::fabs(glided - 0.6) < 1e-6,
+          "with Bow Smoothing the bow glides to a new place, with a far smaller kick (ratio)", click / smooth);
+}
+
 int main() {
     defaultHitLevel();
     safetyLimiter();
@@ -1198,6 +1230,7 @@ int main() {
     anySampleRate();
     snaresInTheDrum();
     handBowPlays();
+    bowSmoothingGlides();
     shellInTheDrum();
     bottomHeadInTheDrum();
     budgetCountsEverything();

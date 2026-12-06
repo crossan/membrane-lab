@@ -110,7 +110,8 @@ const char* unitOf(uint32_t id) {
     case kBottomMic: return "%";
     case kPlateThickness: return "mm";
     case kPlateDecay: return "s";
-    case kGlide: return "ms";
+    case kGlide:
+    case kBowSmoothing: return "ms";
     case kBendRange: return "st";
     default: return "";
     }
@@ -389,6 +390,10 @@ bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, 
     case kBottomMic:
         std::snprintf(display, size, "%.0f%%", value);
         break;
+    case kBowSmoothing:
+        if (value <= 0.0) std::snprintf(display, size, "off");
+        else std::snprintf(display, size, "%.3g ms", value);
+        break;
     case kBowHand:
         if (value <= 0.0) std::snprintf(display, size, "off");
         else std::snprintf(display, size, "%.3g m/s", value);
@@ -473,7 +478,7 @@ bool MembranePlugin::paramsTextToValue(clap_id id, const char* display, double* 
     if ((id == kShellDepth && std::strncmp(display, "open", 4) == 0) ||
         (id == kPortSize && std::strncmp(display, "sealed", 6) == 0) ||
         ((id == kMarbleMass || id == kActDrive) && std::strncmp(display, "none", 4) == 0) ||
-        (id == kBowRod && std::strncmp(display, "bare", 4) == 0) || ((id == kSnarePress || id == kShellMic || id == kPlateSwell || id == kBowHand) && std::strncmp(display, "off", 3) == 0)) {
+        (id == kBowRod && std::strncmp(display, "bare", 4) == 0) || ((id == kSnarePress || id == kShellMic || id == kPlateSwell || id == kBowHand || id == kBowSmoothing) && std::strncmp(display, "off", 3) == 0)) {
         *value = 0.0;
         return true;
     }

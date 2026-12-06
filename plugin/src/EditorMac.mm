@@ -188,7 +188,9 @@ std::vector<Knob> makeKnobs() {
             ks.push_back({id, label, tint, NSMakeRect(f.origin.x + 12 + w * i++, f.origin.y + 34, w, 80), card, false, shows});
     };
     row(cMallet, {{kStrike, "Strike"}, {kHardness, "Hardness"}, {kMalletMass, "Mass"}, {kHitSpeed, "Hit Speed"}}, Tint::Amber);
-    row(cBow, {{kBowForce, "Force"}, {kBowSpeed, "Speed"}, {kBowPos, "Position"}, {kBowAngle, "Angle"}, {kBowRod, "Rod Mass"}}, Tint::Amber);
+    row(cBow, {{kBowForce, "Force"}, {kBowSpeed, "Speed"}, {kBowPos, "Position"}, {kBowAngle, "Angle"}, {kBowRod, "Rod Mass"},
+               {kBowSmoothing, "Smoothing"}},
+        Tint::Amber);
     row(cActuator, {{kActDrive, "Drive"}, {kActPos, "Position"}, {kActAngle, "Angle"}, {kActPreload, "Preload"}, {kActResonance, "Resonance"}},
         Tint::Amber);
     row(cHead, {{kSize, "Size"}, {kTension, "Tension"}, {kDecay, "Decay"}, {kHfDamping, "HF Damping"}, {kStiffness, "Stiffness"}, {kStretch, "Stretch"}},
