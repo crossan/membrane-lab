@@ -33,7 +33,8 @@ The window is laid out the way sound moves through the drum:
   shows its own motion: light where it bulges up, dark where it dips. A
   marble on a tilted drum shows where it has rolled. Beside it are the head's
   size, tension and pitch now, which notes and tracking change. Below it
-  are the Head controls.
+  are the Head controls, then the bottom head: its own picture, switched
+  on or off, and the snares' handles when the wires lie on it.
 - **Right, what the head touches and what listens to it:** On the head
   (the snares, then the marble), Body and shell (the air, the port and the
   shell, with the notes the shell rings at for the head's size now), the
@@ -161,6 +162,21 @@ shell panel shows the lowest ones. Light shells (a hoop, acrylic, a big drum) mo
 and come out louder than heavy or metal ones. The shell listens where the
 pickups are: left and right at their angles. See the Shell appendix.
 
+### Bottom head
+
+| Parameter | Range | Default | What it does |
+| --- | --- | --- | --- |
+| Bottom Head | Off, On | Off | A second head closing the shell's other end, as on a tom or a snare drum. It needs Shell Depth: the air inside joins the two heads. |
+| Bottom Tune | −24 to +24 semitones | +2 | How it is tuned against the top head. Notes and tracking move both together. |
+| Bottom Decay | 0.025–10 s | 1.5 s | How long it rings on its own, to fall by 60 dB. |
+| Bottom Mic | 0–100% | 0% | Mixes in the bottom head itself, heard at the pickups' places. |
+
+The bottom head has the top head's size, damping, stiffness and stretch.
+You don't need to hear it directly to hear it: through the air it pushes
+back on the top head, so the drum rings longer and its pitch moves. Tuned
+close to the top head, the two beat against each other. See the Bottom head
+appendix.
+
 ### Marble
 
 | Parameter | Range | Default | What it does |
@@ -222,6 +238,7 @@ is needed.
 | Wire Decay | 0.05–2 s | 0.3 s | How long the wires ring on their own once thrown off. |
 | Snare Position | −80% to 80% of the radius | 0% | Where the band sits, from the centre, across the wires. |
 | Snare Angle | 0–180° | 90° | Which way the wires run, from the strike line. |
+| Snares On | Top, Bottom | Bottom | Which head the wires lie on, when there is a bottom head. On the bottom head, as on a real snare drum, the air carries the hit to them. |
 
 Snare wires are coiled wires stretched across a drum's head and pressed
 against it. A hit throws them off and they slap back, many times: the buzz.
@@ -258,8 +275,14 @@ use too:
   playing.
 - Stiffness and Stretch each roughly double the cost of each point. The
   budget takes that into account and uses fewer points.
-- Snares add about a third to two thirds again, more with more strands.
-  The shell adds about a tenth. The budget doesn't count either.
+- A bottom head doubles the points, so with it each head gets about half
+  as many.
+- Everything else counts too. Snares cost about as much as 24 points for
+  each place a wire touches the head: 8 strands are about 5,000 points'
+  worth, 24 strands about 15,000. The shell is about 1,000. The budget pays
+  for these first and gives the heads what is left (never less than a
+  quarter), so turning snares or a bottom head on can make the grid
+  coarser.
 - Lower the budget if you run many instances; raise it for the most
   detailed sound from big drums.
 
@@ -318,7 +341,11 @@ second, so idle instances cost almost nothing.
 - **Bow by hand:** Exciter Bow, then hold B on the head and draw circles:
   faster circles, louder and higher; slow ones creak.
 - **Snare drum:** Size 18 cm, Tension 110 m/s, Decay 0.5 s, Shell Depth
-  14 cm, Hardness 1e+09, Snare Press 4 N.
+  14 cm, Hardness 1e+09, Snare Press 4 N, Bottom Head On, Bottom Tune +5,
+  Bottom Mic 30%. The wires lie on the bottom head, as on a real one.
+- **Two-headed tom:** Size 18 cm, Tension 90 m/s, Shell Depth 16 cm,
+  Bottom Head On. Try Bottom Tune 0 for a beating ring, then move it a
+  few semitones either way.
 - **Loose sizzle:** the snare drum with Snare Press 0.5 N and 16 strands.
   **Choked:** Snare Press 20 N.
 - **Rattling tom:** Size 25 cm, Tension 80 m/s, Snare Press 1 N, Snare
@@ -342,3 +369,4 @@ These explain the more unusual parts in more depth:
 - [The bow](appendix-bow.md)
 - [The snares](appendix-snares.md)
 - [The shell](appendix-shell.md)
+- [The bottom head](appendix-bottom-head.md)

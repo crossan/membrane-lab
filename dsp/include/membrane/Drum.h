@@ -963,6 +963,13 @@ public:
     }
 
     int touches() const { return touches_; }
+    // The wires' nodes, whatever the grid: at most this many touch points
+    // (nodes on the same grid point share it).
+    int nodes() const {
+        int n = 0;
+        for (const Strand& st : strands_) n += std::max(st.segments - 1, 0);
+        return on_ ? n : 0;
+    }
 
     // After the head's beginStep(): the wires without the head, and each
     // touch's e[n+1] if there were no force (free) and how much e[n+1] falls
@@ -1139,6 +1146,9 @@ struct CavityParams {
 };
 
 // Air sealed under the head, with an optional port. See the notes at the top.
+// A second head (the bottom, resonant head) closes the other end: the volume
+// is what both heads push in, so the pressure one makes pushes on the other.
+// Each head's u counts into the cavity as positive.
 template <typename T>
 class AirCavity {
 public:
@@ -1165,21 +1175,30 @@ public:
     }
     const CavityParams& params() const { return params_; }
 
-    // Join the cavity to a head (again, after a new grid): read the volume it
-    // holds now. The port carries on.
-    void attach(CircularMembrane<T>& head) {
-        head.setVolumeTracking(on());
+    // Join the cavity to its heads (again, after a new grid): read the volume
+    // they hold now. `bottom` may be null: one head. The port carries on.
+    void attach(CircularMembrane<T>& top, CircularMembrane<T>* bottom = nullptr) {
+        CircularMembrane<T>* heads[2] = {&top, bottom};
+        sides_ = bottom ? 2 : 1;
+        top.setVolumeTracking(on());
+        if (bottom) bottom->setVolumeTracking(on());
         if (!on()) return;
-        head.makeWholePatch(whole_);
-        k_ = head.timeStep();
-        area_ = head.interiorArea();
-        volume_ = area_ * head.average(whole_, When::Now) - portArea_ * x_;
-        volumePrev_ = area_ * head.average(whole_, When::Before) - portArea_ * xPrev_;
+        double now = -portArea_ * x_, before = -portArea_ * xPrev_;
+        for (int s = 0; s < sides_; ++s) {
+            Side& d = side_[s];
+            d.head = heads[s];
+            d.head->makeWholePatch(d.whole);
+            d.area = d.head->interiorArea();
+            now += d.area * d.head->average(d.whole, When::Now);
+            before += d.area * d.head->average(d.whole, When::Before);
+        }
+        k_ = top.timeStep();
+        volume_ = now;
+        volumePrev_ = before;
     }
 
-    // After the head's beginStep(), before the mallet: the cavity's response.
-    void prepare(CircularMembrane<T>& head) {
-        forceToU_ = head.forceToDisplacement();
+    // After the heads' beginStep(), before the contacts: the cavity's response.
+    void prepare() {
         // Port at n+1 with no pressure, and per pascal.
         if (portMass_ > 0) {
             const double a = portMass_ / (k_ * k_), r = portLoss_ / (2.0 * k_);
@@ -1188,37 +1207,45 @@ public:
         } else {
             xFree_ = xPerPa_ = 0.0;
         }
-        // V[n+1] falls by `compliance_` per pascal: the head gives (a force of
-        // p times the area over the whole head) and the port gives.
-        compliance_ = area_ * area_ * forceToU_ * head.patchW2(whole_) + portArea_ * xPerPa_;
+        // V[n+1] falls by `compliance_` per pascal: each head gives (a force of
+        // p times its area over the whole head) and the port gives.
+        compliance_ = portArea_ * xPerPa_;
+        for (int s = 0; s < sides_; ++s) {
+            Side& d = side_[s];
+            d.forceToU = d.head->forceToDisplacement();
+            compliance_ += d.area * d.area * d.forceToU * d.head->patchW2(d.whole);
+        }
         gain_ = 0.5 * stiffness_ / (1.0 + 0.5 * stiffness_ * compliance_);
     }
 
-    // For the joint solve. A force F_j on a patch j raises the volume by
-    // reach_j F_j, so the pressure is pressureNow() + gain() sum reach_j F_j;
-    // a pressure p lowers a patch i's average by reach_i p.
+    // For the joint solve. A force F_j on a patch j of either head raises the
+    // volume by reach_j F_j, so the pressure is pressureNow() + gain() sum
+    // reach_j F_j; a pressure p lowers a patch i's average by reach_i p.
     double reach(const CircularMembrane<T>& head, const Patch& patch) const {
-        return area_ * forceToU_ * head.crossW2(patch, whole_);
+        const Side& d = sideOf(head);
+        return d.area * d.forceToU * head.crossW2(patch, d.whole);
     }
     // reach() for a single grid point.
     double reachAt(const CircularMembrane<T>& head, std::size_t idx) const {
+        const Side& d = sideOf(head);
         const double n = static_cast<double>(head.interiorPoints());
-        return area_ * forceToU_ * (1.0 / n - head.stretchCoupling() * head.lapAt(idx) * head.stretchReach(whole_));
+        return d.area * d.forceToU * (1.0 / n - head.stretchCoupling() * head.lapAt(idx) * head.stretchReach(d.whole));
     }
     double gain() const { return gain_; }
     // p = K (V[n+1] + V[n-1]) / 2 with V[n+1] = free - compliance p, for the
-    // head as it is now.
-    double pressureNow(const CircularMembrane<T>& head) const { return gain_ * (freeVolume(head) + volumePrev_); }
+    // heads as they are now.
+    double pressureNow() const { return gain_ * (freeVolume() + volumePrev_); }
 
-    // Solve the pressure, push the head, move the port.
-    void interact(CircularMembrane<T>& head) {
-        const double p = pressureNow(head);
-        head.push(whole_, -area_ * p, forceToU_);
+    // Solve the pressure, push the heads, move the port.
+    void interact() {
+        const double p = pressureNow();
+        for (int s = 0; s < sides_; ++s) side_[s].head->push(side_[s].whole, -side_[s].area * p, side_[s].forceToU);
         const double xNext = xFree_ + xPerPa_ * p;
         xPrev_ = x_;
         x_ = xNext;
         volumePrev_ = volume_;
-        volume_ = area_ * head.average(whole_, When::Next) - portArea_ * x_; // = free - compliance p
+        volume_ = -portArea_ * x_; // = free - compliance p
+        for (int s = 0; s < sides_; ++s) volume_ += side_[s].area * side_[s].head->average(side_[s].whole, When::Next);
         pressure_ = p;
     }
 
@@ -1239,19 +1266,28 @@ public:
     }
 
 private:
-    double freeVolume(const CircularMembrane<T>& head) const {
-        return area_ * head.average(whole_, When::Next) - portArea_ * xFree_;
+    struct Side {
+        CircularMembrane<T>* head = nullptr;
+        Patch whole;
+        double area = 0, forceToU = 0;
+    };
+    const Side& sideOf(const CircularMembrane<T>& head) const { return sides_ > 1 && side_[1].head == &head ? side_[1] : side_[0]; }
+    double freeVolume() const {
+        double v = -portArea_ * xFree_;
+        for (int s = 0; s < sides_; ++s) v += side_[s].area * side_[s].head->average(side_[s].whole, When::Next);
+        return v;
     }
 
     CavityParams params_;
-    Patch whole_;
+    Side side_[2];
+    int sides_ = 1;
     double stiffness_ = 0, portArea_ = 0, portMass_ = 0, portLoss_ = 0;
-    double k_ = 0, area_ = 0;
+    double k_ = 0;
     double x_ = 0, xPrev_ = 0;               // port plug, outward, at n and n-1 (m)
     double volume_ = 0, volumePrev_ = 0;     // V at n and n-1 (m^3)
     double pressure_ = 0;
     // This step's response.
-    double forceToU_ = 0, xFree_ = 0, xPerPa_ = 0, compliance_ = 0, gain_ = 0;
+    double xFree_ = 0, xPerPa_ = 0, compliance_ = 0, gain_ = 0;
 };
 
 // The scene: a membrane and what is attached to it. The membrane is not owned,
@@ -1275,35 +1311,60 @@ public:
         shell_.reserve(maxSide);
     }
 
-    // Attach to another membrane, such as one with a new grid that has taken
-    // over the vibration. Patches belong to a grid, so the mallet is dropped.
-    void setHead(CircularMembrane<T>& head) {
+    // Attach to other membranes, such as ones with a new grid that have taken
+    // over the vibration (`bottom` null: no bottom head). Patches belong to a
+    // grid, so the mallet is dropped.
+    void setHeads(CircularMembrane<T>& head, CircularMembrane<T>* bottom) {
         head_->setVolumeTracking(false);
+        if (bottom_) bottom_->setVolumeTracking(false);
+        const bool wasBelow = snaresOnBottom();
         head_ = &head;
+        bottom_ = bottom;
+        if (!bottom_) bottomOut_ = 0;
         mallet_.clear();
-        cavity_.attach(head);
+        cavity_.attach(head, bottom_);
         marble_.attach(head);
         actuator_.attach(head);
         bow_.attach(head);
-        snares_.attach(head);
+        if (snares_.on() && wasBelow != snaresOnBottom()) snares_.place(wires(), snareParams_); // moved to the other head
+        else snares_.attach(wires());
         shell_.attach(head);
     }
+    void setHead(CircularMembrane<T>& head) { setHeads(head, nullptr); }
+
+    // A second head closing the shell's other end (the bottom, resonant head),
+    // joined to the top one through the air: with no cavity they don't touch.
+    // Null takes it away. The top head keeps its motion; the bottom one keeps
+    // whatever motion it has. Snares on the bottom move with it.
+    void setBottom(CircularMembrane<T>* bottom) {
+        if (bottom == bottom_) return;
+        if (bottom_) bottom_->setVolumeTracking(false);
+        bottom_ = bottom;
+        bottomOut_ = 0;
+        cavity_.attach(*head_, bottom_);
+        if (snaresBelow_ && snares_.on()) snares_.place(wires(), snareParams_);
+    }
+    CircularMembrane<T>* bottom() { return bottom_; }
+    const CircularMembrane<T>* bottom() const { return bottom_; }
+    // The bottom head's velocity at its pickup for the last step, m/s.
+    T bottomOut() const { return bottomOut_; }
 
     // Air under the head (volume 0: none). Applies at once, to a ringing head too.
     void setCavity(const CavityParams& c) {
         cavity_.setParams(c);
-        cavity_.attach(*head_);
+        cavity_.attach(*head_, bottom_);
     }
     const AirCavity<T>& cavity() const { return cavity_; }
 
     // After head().retune(): the head's area and coefficients changed under
     // the cavity, so it reads the head again.
+    // Call it after retuning the bottom head too.
     void headRetuned() {
-        cavity_.attach(*head_);
+        cavity_.attach(*head_, bottom_);
         marble_.attach(*head_);
         actuator_.attach(*head_);
         bow_.attach(*head_);
-        snares_.attach(*head_);
+        snares_.attach(wires());
         shell_.attach(*head_);
     }
 
@@ -1319,9 +1380,20 @@ public:
 
     // Snare wires under the head (see Snares), or new settings for them,
     // keeping them as they move.
-    void setSnares(const SnareParams& s) { snares_.place(*head_, s); }
+    void setSnares(const SnareParams& s) {
+        snareParams_ = s;
+        snares_.place(wires(), s);
+    }
     void removeSnares() { snares_.remove(); }
     const Snares<T>& snares() const { return snares_; }
+    // Which head the snares lie on: the bottom one, when there is one, or the top.
+    void setSnaresBelow(bool below) {
+        if (below == snaresBelow_) return;
+        CircularMembrane<T>& was = wires();
+        snaresBelow_ = below;
+        if (&wires() != &was && snares_.on()) snares_.place(wires(), snareParams_);
+    }
+    bool snaresOnBottom() const { return snaresBelow_ && bottom_; }
 
     // A voice-coil actuator mounted over x, y (units of the radius), or moved there.
     void setActuator(double x, double y, const ActuatorParams& a = ActuatorParams{}) { actuator_.place(*head_, x, y, a); }
@@ -1362,8 +1434,9 @@ public:
     // Advance one sample. Returns the membrane velocity at the pickup, in m/s.
     T step() {
         head_->beginStep();
+        if (bottom_) bottom_->beginStep();
         const bool air = cavity_.on();
-        if (air) cavity_.prepare(*head_);
+        if (air) cavity_.prepare();
         Contact<T> c[kMaxContacts];
         int n = 0, malletAt = -1, marbleAt = -1, actuatorAt = -1, bowAt = -1;
         if (mallet_.active()) { malletAt = n; c[n++] = mallet_.begin(*head_); }
@@ -1372,7 +1445,7 @@ public:
         // A grid too coarse to have a point under the bow (one with no interior) has nothing to bow.
         if (bow_.on() && !bow_.patch().empty()) { bowAt = n; c[n++] = bow_.begin(*head_, bowForce_, bowVelocity_); }
         const bool wires = snares_.on() && snares_.touches() > 0;
-        if (wires) snares_.begin(*head_);
+        if (wires) snares_.begin(this->wires());
         double force[kMaxContacts] = {}, next[kMaxContacts] = {};
         if (wires) solveWithSnares(c, n, air, force, next);
         else if (n > 0) solveContacts(c, n, air, force, next);
@@ -1380,9 +1453,10 @@ public:
         if (marbleAt >= 0) marble_.finish(*head_, force[marbleAt], next[marbleAt]);
         if (actuatorAt >= 0) actuator_.finish(*head_, force[actuatorAt], next[actuatorAt]);
         if (bowAt >= 0) bow_.finish(*head_, force[bowAt], next[bowAt]);
-        if (wires) snares_.finish(*head_);
-        if (air) cavity_.interact(*head_); // the pressure the solve assumed
+        if (wires) snares_.finish(this->wires());
+        if (air) cavity_.interact(); // the pressure the solve assumed
         const T out = head_->endStep();
+        if (bottom_) bottomOut_ = bottom_->endStep();
         if (shell_.on()) shell_.step(*head_);
         return out;
     }
@@ -1390,19 +1464,21 @@ public:
     // Silence: the head at rest and no mallet.
     void reset() {
         head_->reset();
+        if (bottom_) bottom_->reset();
+        bottomOut_ = 0;
         mallet_.clear();
         cavity_.reset();
         marble_.settle(*head_); // stays where it is, at rest
         actuator_.settle(*head_);
         bow_.settle();
-        snares_.settle(*head_);
+        snares_.settle(wires());
         shell_.reset();
     }
 
     // Membrane (its energy() is per unit density) plus mallet, in joules.
     double totalEnergy() const {
-        return head_->params().density * head_->energy() + mallet_.energy() + cavity_.energy() + marble_.energy() +
-               actuator_.energy() + bow_.energy() + snares_.energy();
+        return head_->params().density * head_->energy() + (bottom_ ? bottom_->params().density * bottom_->energy() : 0.0) +
+               mallet_.energy() + cavity_.energy() + marble_.energy() + actuator_.energy() + bow_.energy() + snares_.energy();
     }
     double malletEnergy() const { return mallet_.energy(); }
     bool malletInContact() const { return mallet_.inContact(); }
@@ -1420,7 +1496,7 @@ private:
         const double forceToU = head_->forceToDisplacement();
         double reach[kMaxContacts] = {}, C[kMaxContacts][kMaxContacts] = {};
         if (air) {
-            const double p0 = cavity_.pressureNow(*head_);
+            const double p0 = cavity_.pressureNow();
             for (int i = 0; i < n; ++i) {
                 reach[i] = cavity_.reach(*head_, *c[i].patch);
                 c[i].free += reach[i] * p0;
@@ -1460,18 +1536,23 @@ private:
     // in a pass or two over them. The patches and the touches take turns.
     void solveWithSnares(Contact<T>* c, int n, bool air, double* force, double* next) {
         CircularMembrane<T>& head = *head_;
-        const double forceToU = head.forceToDisplacement();
-        const double g1 = forceToU * head.stretchCoupling(), g2 = air ? cavity_.gain() : 0.0;
+        // The wires' head: the top one (shared with the patches), or the
+        // bottom one, which meets the top only through the air.
+        CircularMembrane<T>& under = wires();
+        const bool shared = &under == &head;
+        const double forceToU = head.forceToDisplacement(), wireForceToU = under.forceToDisplacement();
+        const double g1 = wireForceToU * under.stretchCoupling(), g2 = air ? cavity_.gain() : 0.0;
         const bool stretch = g1 != 0.0;
-        const double p0 = air ? cavity_.pressureNow(head) : 0.0;
-        // The patches, as solveContacts().
+        const double p0 = air ? cavity_.pressureNow() : 0.0;
+        // The patches, as solveContacts(). a1: how a patch's force reaches the
+        // wires through the stretch, only on the same head.
         double a1[kMaxContacts] = {}, a2[kMaxContacts] = {}, C[kMaxContacts][kMaxContacts] = {};
         for (int i = 0; i < n; ++i) {
             if (air) {
                 a2[i] = cavity_.reach(head, *c[i].patch);
                 c[i].free += a2[i] * p0;
             }
-            a1[i] = head.stretchReach(*c[i].patch);
+            a1[i] = shared ? head.stretchReach(*c[i].patch) : 0.0;
         }
         for (int i = 0; i < n; ++i)
             for (int j = 0; j < n; ++j)
@@ -1485,16 +1566,16 @@ private:
         touchBase_.resize(m);
         for (int t = 0; t < m; ++t) {
             const std::size_t p = sn.point(t);
-            const double r = air ? cavity_.reachAt(head, p) : 0.0;
-            touchA1_[t] = stretch ? head.lapAt(p) : 0.0;
+            const double r = air ? cavity_.reachAt(under, p) : 0.0;
+            touchA1_[t] = stretch ? under.lapAt(p) : 0.0;
             touchA2_[t] = r;
             sn.free(t) -= r * p0;
-            touchC_[t] = sn.give(t) + forceToU;
+            touchC_[t] = sn.give(t) + wireForceToU;
             sn.force(t) = 0.0;
         }
         // Touches under a patch: (patch, touch, weight).
         overlaps_.clear();
-        for (int i = 0; i < n; ++i) {
+        for (int i = 0; i < n && shared; ++i) {
             const auto& patch = *c[i].patch;
             for (std::size_t l = 0; l < patch.idx.size(); ++l) {
                 const int t = sn.touchAt(patch.idx[l]);
@@ -1574,7 +1655,14 @@ private:
         double w;
     };
 
+    // The head the snares lie on.
+    CircularMembrane<T>& wires() { return snaresBelow_ && bottom_ ? *bottom_ : *head_; }
+
     CircularMembrane<T>* head_;
+    CircularMembrane<T>* bottom_ = nullptr;
+    T bottomOut_ = 0;
+    bool snaresBelow_ = false;
+    SnareParams snareParams_;
     static constexpr int kMaxContacts = 4;
     Mallet<T> mallet_;
     Marble<T> marble_;

@@ -638,6 +638,176 @@ void cavityRaisesTheFundamentalLikeTheory() {
           (sealed / open) / theory - 1.0);
 }
 
+// Two identical heads on a sealed shell: the (0,1) splits in two. Moving
+// opposite ways (u counts into the air on both) the volume stays put, so that
+// mode rings at the open head's pitch; moving together, each head feels the
+// air twice as stiff, so that one rises as theory says for 2K.
+void twoHeadsSplitTheFundamental() {
+    const double j01 = 2.404825557695773;
+    auto p = smallDrum();
+    p.t60 = 3.0;
+    membrane::CavityParams c;
+    c.volume = 0.004;
+    const double K = 2.0 * c.airDensity * c.soundSpeed * c.soundSpeed / c.volume;
+    const double R = p.radius, pi = 3.141592653589793;
+    auto g = [&](double k) {
+        const double x = k * R;
+        const double integral = 2.0 * pi * R * R * besselJ(1, x) / x - pi * R * R * besselJ(0, x);
+        return p.waveSpeed * p.waveSpeed * k * k * besselJ(0, x) + K / p.density * integral;
+    };
+    double lo = j01 / R, hi = 5.1356 / R;
+    for (int i = 0; i < 200; ++i) {
+        const double m = 0.5 * (lo + hi);
+        if ((g(m) > 0) == (g(lo) > 0)) lo = m; else hi = m;
+    }
+    const double theory = 0.5 * (lo + hi) * R / j01;
+    // The open head's (0,1), measured on this grid.
+    Rig<double> open(p);
+    open.head.setPickup(0.1, 0.05);
+    open.head.strike(0.0, 0.0, 0.03);
+    std::vector<double> y(48000);
+    for (double& v : y) v = open.drum.step();
+    const double f0 = goertzelPeak(y, membrane::idealFundamental(p.radius, p.waveSpeed), p.sampleRate);
+    Rig<double> rig(p);
+    membrane::CircularMembrane<double> bottom(p);
+    rig.drum.setBottom(&bottom);
+    rig.drum.setCavity(c);
+    rig.head.setPickup(0.1, 0.05);
+    rig.head.strike(0.0, 0.0, 0.03);
+    for (double& v : y) v = rig.drum.step();
+    const double apart = goertzelPeak(y, f0, p.sampleRate), together = goertzelPeak(y, f0 * theory, p.sampleRate);
+    std::printf("      open %.2f Hz; two heads %.2f Hz (x%.4f) and %.2f Hz (x%.4f, theory x%.4f)\n", f0, apart, apart / f0, together,
+                together / f0, theory);
+    check(std::fabs(apart / f0 - 1.0) < 0.002, "two heads: the opposite-ways mode stays at the open pitch", apart / f0 - 1.0);
+    check(std::fabs((together / f0) / theory - 1.0) < 0.01, "two heads: the together mode rises as theory says for 2K, within 1%",
+          (together / f0) / theory - 1.0);
+}
+
+// Two lossless heads through the air, with everything on them: energy holds.
+// The bottom head is tuned lower, on the top head's grid; in the second
+// variant it carries the snares, the port is open and both heads stretch.
+void twoHeadEnergyIsConserved() {
+    for (int variant = 0; variant < 2; ++variant) {
+        auto p = smallDrum();
+        p.t60 = 0.0;
+        p.hfDamping = 0.0;
+        if (variant == 1) p.stretchModulus = membrane::kMylarStretchModulus;
+        auto pb = p;
+        pb.waveSpeed = 120.0;
+        Rig<double> rig(p);
+        membrane::CircularMembrane<double> bottom(pb);
+        bottom.configure(pb, rig.head.cells());
+        rig.drum.setBottom(&bottom);
+        membrane::CavityParams c;
+        c.volume = 0.004;
+        c.portQ = 0.0;
+        if (variant == 1) {
+            c.portRadius = 0.01;
+            membrane::SnareParams sp;
+            sp.t60 = 0.0;
+            sp.hfDamping = 0.0;
+            rig.drum.setSnaresBelow(true);
+            rig.drum.setSnares(sp);
+            membrane::MarbleParams m;
+            m.settleTime = 0.0;
+            m.rollingLoss = 1e12;
+            rig.drum.setMarble(-0.4, 0.3, m);
+            membrane::ActuatorParams a;
+            a.q = 0.0;
+            a.settleTime = 0.0;
+            rig.drum.setActuator(0.4, -0.4, a);
+        }
+        rig.drum.setCavity(c);
+        rig.drum.hitMallet(0.05, 0.0, 6.0);
+        rig.drum.step();
+        const double e0 = rig.drum.totalEnergy();
+        double worst = 0.0, share = 0.0;
+        int apart = 0;
+        for (int n = 0; n < 20000; ++n) {
+            rig.drum.step();
+            worst = std::max(worst, std::fabs(rig.drum.totalEnergy() - e0) / e0);
+            share = std::max(share, p.density * bottom.energy() / e0);
+            apart = std::max(apart, rig.drum.snares().apart());
+        }
+        check(worst < 1e-9, variant ? "two heads lossless drift, snares below, port, stretch, marble, actuator" : "two heads lossless drift",
+              worst);
+        check(share > 0.01, "the hit reaches the bottom head through the air (its peak share)", share);
+        if (variant == 1) check(rig.drum.snaresOnBottom() && apart > 0, "the snares buzz on the bottom head (most apart)", apart);
+    }
+}
+
+// No air, no coupling: the bottom head stays still.
+void bottomHeadNeedsTheAir() {
+    auto p = smallDrum();
+    Rig<double> rig(p);
+    membrane::CircularMembrane<double> bottom(p);
+    rig.drum.setBottom(&bottom);
+    rig.drum.hitMallet(0.2, 0.0, 4.0);
+    double most = 0.0;
+    for (int n = 0; n < 4000; ++n) {
+        rig.drum.step();
+        most = std::max(most, std::fabs(static_cast<double>(rig.drum.bottomOut())));
+    }
+    check(most == 0.0, "with no air the bottom head doesn't move", most);
+}
+
+void twoHeadLossyEnergyNeverIncreases() {
+    auto p = smallDrum();
+    p.t60 = 0.8;
+    p.hfDamping = 0.002;
+    auto pb = p;
+    pb.t60 = 2.0;
+    Rig<double> rig(p);
+    membrane::CircularMembrane<double> bottom(pb);
+    rig.drum.setBottom(&bottom);
+    membrane::CavityParams c;
+    c.volume = 0.004;
+    c.portRadius = 0.015;
+    rig.drum.setCavity(c);
+    rig.drum.setSnaresBelow(true);
+    rig.drum.setSnares(membrane::SnareParams{});
+    rig.drum.hitMallet(-0.3, 0.0, 4.0);
+    rig.drum.step();
+    double prev = rig.drum.totalEnergy(), worstRise = 0.0;
+    const double e0 = prev;
+    for (int n = 0; n < 20000; ++n) {
+        rig.drum.step();
+        const double e = rig.drum.totalEnergy();
+        worstRise = std::max(worstRise, (e - prev) / e0);
+        prev = e;
+    }
+    check(worstRise <= 1e-12, "two heads lossy energy never rises (worst rise)", worstRise);
+}
+
+// Float, hard hit, stretch, snares on the bottom: bounded. Then the bottom
+// head goes away and comes back with the snares on it, ringing.
+void twoHeadFloatStaysStable() {
+    auto p = smallDrum();
+    p.stretchModulus = membrane::kMylarStretchModulus;
+    Rig<float> rig(p);
+    membrane::CircularMembrane<float> bottom(p);
+    rig.drum.setBottom(&bottom);
+    membrane::CavityParams c;
+    c.volume = 0.002;
+    c.portRadius = 0.01;
+    rig.drum.setCavity(c);
+    rig.drum.setSnaresBelow(true);
+    rig.drum.setSnares(membrane::SnareParams{});
+    membrane::MalletParams hard;
+    hard.stiffness = 1e10;
+    rig.drum.hitMallet(0.0, 0.0, 10.0, hard);
+    float peak = 0.0f;
+    bool finite = true;
+    for (int n = 0; n < 48000 * 2; ++n) {
+        const float y = rig.drum.step();
+        finite = finite && std::isfinite(y) && std::isfinite(rig.drum.bottomOut());
+        peak = std::max(peak, std::fabs(y));
+        if (n == 30000) rig.drum.setBottom(nullptr);   // the snares go to the top head
+        if (n == 40000) rig.drum.setBottom(&bottom);   // and back below
+    }
+    check(finite && peak < 20.0f && rig.drum.snaresOnBottom(), "two heads float hard hits stay bounded (peak m/s)", peak);
+}
+
 // A ported cavity behind a heavy (near rigid) head is a Helmholtz resonator:
 // f = (c / 2 pi) sqrt(S / (V L_eff)), L_eff = L + 1.7 r.
 void portMatchesHelmholtz() {
@@ -1552,6 +1722,11 @@ int main() {
     cavityRaisesTheFundamentalLikeTheory();
     portMatchesHelmholtz();
     cavityFloatStaysStable();
+    twoHeadsSplitTheFundamental();
+    twoHeadEnergyIsConserved();
+    bottomHeadNeedsTheAir();
+    twoHeadLossyEnergyNeverIncreases();
+    twoHeadFloatStaysStable();
     marbleEnergyIsConserved();
     marbleRollingLossyEnergy();
     marbleRestsOnItsWeight();

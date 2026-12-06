@@ -17,11 +17,14 @@ by itself, so the buzz is made of hundreds of small slaps, not one rattle.
 The wires are strings in their own right: they have weight, tension, and
 ring a little on their own while they are off the head.
 
-Membrane has one head, so the snares and the mallet are on the same head.
 On a real snare drum you hit the top head and the snares lie on the bottom
-one. The air between the two heads carries the hit across. Here the mallet
-hits the head the wires lie on. Put Shell Depth up to give the drum its
-body.
+one: the air between the two heads carries the hit across. Membrane does
+the same when there is a bottom head (Bottom Head On, with Shell Depth to
+hold the air): **Snares On** chooses which head the wires lie on. On the
+bottom head the buzz is softer and comes a moment after the hit, and the
+top head rings on, undamped by the wires. On the top head, under the
+mallet, the buzz is harder and the wires choke the ring. With no bottom
+head they are always on the top head.
 
 ## Press
 
@@ -67,7 +70,9 @@ up while the wires buzz.
   them.
 
 In the window, drag **S** (one end of the band's middle line) to move the
-band across. Drag **↻** (the other end) to turn it.
+band across. Drag **↻** (the other end) to turn it. They are drawn on the
+head the wires lie on: the bottom head's picture, below the Head controls,
+when they are underneath.
 
 ## Good to know
 

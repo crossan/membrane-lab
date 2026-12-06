@@ -126,7 +126,7 @@ struct Card {
     NSRect frame;
 };
 
-enum CardId { cMallet, cBow, cActuator, cPitch, cPlaying, cMembrane, cHead, cOnHead, cBody, cPickups, cLevel, cCount };
+enum CardId { cMallet, cBow, cActuator, cPitch, cPlaying, cMembrane, cHead, cBottom, cOnHead, cBody, cPickups, cLevel, cCount };
 
 constexpr CGFloat kLeftX = 20, kLeftW = 340, kCentreX = 376, kCentreW = 588, kRightX = 980, kRightW = 370;
 constexpr CGFloat kCardH = 120;
@@ -136,8 +136,19 @@ const NSRect kSettingsRect = NSMakeRect(kW - 20 - 96, 10, 96, 26);
 // The head: centre and radius on screen.
 constexpr CGFloat kHeadR = 155;
 const NSPoint kHeadCentre = NSMakePoint(kCentreX + 16 + kHeadR, 78 + 15 + kHeadR);
+// A head drawn on screen.
+struct Disc {
+    NSPoint centre;
+    CGFloat r;
+};
+const Disc kTopDisc = {kHeadCentre, kHeadR};
+// The bottom head, in its card below the Head card, and the card's controls.
+constexpr CGFloat kBottomY = 562, kBottomR = 95;
+const Disc kBottomDisc = {NSMakePoint(kCentreX + 20 + kBottomR, kBottomY + 42 + kBottomR), kBottomR};
+constexpr CGFloat kBottomCtlX = kCentreX + 244, kBottomCtlW = kCentreX + kCentreW - 16 - kBottomCtlX;
+const NSRect kBottomOnRect = NSMakeRect(kBottomCtlX, kBottomY + 38, 116, 28);
+const NSRect kSnareSideRect = NSMakeRect(kBottomCtlX + 128, kBottomY + 38, kBottomCtlW - 128, 28);
 
-// The centre below the Head card is kept free for other kinds of membrane.
 Card kCards[cCount] = {
     {"Mallet", NSMakeRect(kLeftX, 130, kLeftW, kCardH)},
     {"Bow", NSMakeRect(kLeftX, 262, kLeftW, kCardH)},
@@ -146,6 +157,7 @@ Card kCards[cCount] = {
     {"Playing", NSMakeRect(kLeftX, 658, kLeftW, 158)},
     {"", NSMakeRect(kCentreX, 78, kCentreW, 2 * kHeadR + 30)},
     {"Head", NSMakeRect(kCentreX, 430, kCentreW, kCardH)},
+    {"Bottom head", NSMakeRect(kCentreX, kBottomY, kCentreW, 254)},
     {"On the head", NSMakeRect(kRightX, 78, kRightW, 284)},
     {"Body and shell", NSMakeRect(kRightX, 374, kRightW, kCardH)},
     {"Pickups", NSMakeRect(kRightX, 506, kRightW, kCardH)},
@@ -199,6 +211,12 @@ std::vector<Knob> makeKnobs() {
         i = 0;
         for (auto [id, label] : marble) ks.push_back({id, label, Tint::Stone, NSMakeRect(f.origin.x + 12 + w5 * i++, kMarbleRowY, w5, 80), cOnHead});
     }
+    { // under the bottom head's two choices
+        const CGFloat w = kBottomCtlW / 4;
+        const std::pair<uint32_t, const char*> items[] = {{kBottomTune, "Tune"}, {kBottomDecay, "Decay"}, {kBottomMic, "Bottom Mic"}};
+        int i = 0;
+        for (auto [id, label] : items) ks.push_back({id, label, Tint::Ink, NSMakeRect(kBottomCtlX + w * i++, kBottomY + 78, w, 80), cBottom});
+    }
     const NSRect level = kCards[cLevel].frame;
     ks.push_back({kGain, "Output Gain", Tint::Teal, NSMakeRect(level.origin.x + 16, level.origin.y + 38, 110, 120), cLevel, true});
     return ks;
@@ -224,7 +242,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     // The head's picture and how strongly to draw it.
     HeadPicture picture_;
     bool havePicture_;
-    float envelope_;
+    float envelope_, bottomEnvelope_;
     float meterLeft_, meterRight_;
     int limiterHold_; // ticks the limiter light stays on
     double notedRadius_; // the head's radius the shell's note was drawn for
@@ -249,7 +267,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     knobs_ = makeKnobs();
     for (uint32_t i = 0; i < kParamCount; ++i) values_[i] = drawn_[i] = host->paramValue(i);
     havePicture_ = false;
-    envelope_ = 0;
+    envelope_ = bottomEnvelope_ = 0;
     meterLeft_ = meterRight_ = 0;
     limiterHold_ = 0;
     snareGlow_ = 0;
@@ -296,6 +314,9 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
         float top = 0;
         for (float u : picture_.u) top = std::max(top, std::fabs(u));
         envelope_ = std::max(top, envelope_);
+        float below = 0;
+        for (float u : picture_.bottomU) below = std::max(below, std::fabs(u));
+        bottomEnvelope_ = std::max(below, bottomEnvelope_);
         meterLeft_ = std::max(meterLeft_, picture_.peakLeft);
         meterRight_ = std::max(meterRight_, picture_.peakRight);
         if (picture_.limiterGain < 0.999f) limiterHold_ = 15;
@@ -303,6 +324,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     }
     snareGlow_ *= 0.8f;
     envelope_ *= 0.97f; // the picture's contrast follows the sound down over about a second
+    bottomEnvelope_ *= 0.97f;
     meterLeft_ *= 0.85f;
     meterRight_ *= 0.85f;
     if (limiterHold_ > 0) --limiterHold_;
@@ -311,6 +333,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
         [self setNeedsDisplay:YES];
     } else {
         [self setNeedsDisplayInRect:kCards[cMembrane].frame];
+        [self setNeedsDisplayInRect:kCards[cBottom].frame];
         [self setNeedsDisplayInRect:kCards[cLevel].frame];
         if (havePicture_ && picture_.radius != notedRadius_) // notes resize the head, and the shell's modes with it
             [self setNeedsDisplayInRect:kCards[cBody].frame];
@@ -373,6 +396,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     if (id == kSnareStrands || id == kSnareWidth || id == kSnareTension || id == kSnareDecay || id == kSnarePos || id == kSnareAngle)
         return values_[kSnarePress] <= 0;
     if (id == kShellMaterial || id == kShellThickness) return values_[kShellMic] <= 0;
+    if (id == kBottomTune || id == kBottomDecay || id == kBottomMic) return ![self bottomOn];
     switch (id) {
     case kMarblePos:
     case kMarbleAngle:
@@ -392,6 +416,8 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     if (card == cBow) return ex == 0 ? @"off" : @"while a key is held";
     if (card == cActuator && values_[kActDrive] <= 0) return @"off: raise Drive";
     if (card == cBody) return [self shellNote];
+    if (card == cBottom)
+        return values_[kBottomHead] <= 0.5 ? @"off" : values_[kShellDepth] <= 0 ? @"needs Shell Depth" : @"joined to the top by the air";
     if (card == cLevel) return havePicture_ && picture_.awake ? @"sounding" : @"asleep: no CPU until the next note";
     return [NSString stringWithUTF8String:cardNote(card)];
 }
@@ -404,13 +430,14 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
         return;
     }
     const bool off = (c == cMallet && [self exciter] == 1) || (c == cBow && [self exciter] == 0) ||
-                     (c == cOnHead && values_[kSnarePress] <= 0 && values_[kMarbleMass] <= 0);
+                     (c == cOnHead && values_[kSnarePress] <= 0 && values_[kMarbleMass] <= 0) || (c == cBottom && ![self bottomOn]);
     text([NSString stringWithUTF8String:kCards[c].title], NSMakeRect(f.origin.x + 16, f.origin.y + 11, 200, 18), 13,
          off ? muted() : ink(), NSFontWeightSemibold);
     text([self cardNoteFor:c], NSMakeRect(f.origin.x + 150, f.origin.y + 13, f.size.width - 166, 16), 11, muted(), NSFontWeightRegular,
          NSTextAlignmentRight);
     if (c == cPlaying) [self drawPlaying];
     if (c == cOnHead) [self drawOnHead];
+    if (c == cBottom) [self drawBottom];
     if (c == cLevel) [self drawLevel];
 }
 
@@ -513,14 +540,24 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
 // The head is drawn mirrored left to right, as if seen from below, so the
 // left pickup (at Pickup Angle minus half the spread) is on the left and the
 // strike line points left.
-- (NSPoint)screenX:(double)x y:(double)y { return NSMakePoint(kHeadCentre.x - x * kHeadR, kHeadCentre.y - y * kHeadR); }
+- (NSPoint)screenX:(double)x y:(double)y { return [self screenX:x y:y on:kTopDisc]; }
+- (NSPoint)screenX:(double)x y:(double)y on:(Disc)d { return NSMakePoint(d.centre.x - x * d.r, d.centre.y - y * d.r); }
 
-- (void)drawHeadPicture {
+// Whether there is a bottom head (switched on, with air to join it), and the snares lie on it.
+- (bool)bottomOn { return values_[kBottomHead] > 0.5 && values_[kShellDepth] > 0; }
+- (bool)snaresBelow { return [self bottomOn] && values_[kSnareSide] > 0.5; }
+// The head a marker is drawn on.
+- (Disc)discFor:(HeadMark)m {
+    return (m == HeadMark::Snares || m == HeadMark::SnareTurn) && [self snaresBelow] ? kBottomDisc : kTopDisc;
+}
+
+// A head's motion inside its disc: light where it bulges up, dark where it dips.
+- (void)drawPicture:(const float*)u disc:(Disc)d scale:(float)loudest {
     constexpr int n = HeadPicture::kSide;
     static unsigned char pixels[n * n * 4];
-    const float scale = std::max(envelope_, 1e-6f); // 1 µm: quieter than that is drawn flat
+    const float scale = std::max(loudest, 1e-6f); // 1 µm: quieter than that is drawn flat
     for (int i = 0; i < n * n; ++i) {
-        const float s = havePicture_ ? std::clamp(picture_.u[i] / scale, -1.0f, 1.0f) : 0.0f;
+        const float s = havePicture_ ? std::clamp(u[i] / scale, -1.0f, 1.0f) : 0.0f;
         const float m = std::pow(std::fabs(s), 0.7f) * 0.85f;
         // Base 38,42,48; up towards a warm light, down towards a cool shade.
         const float tr = s > 0 ? 242 : 30, tg = s > 0 ? 196 : 92, tb = s > 0 ? 138 : 104;
@@ -534,30 +571,34 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     CGImageRef image = CGBitmapContextCreateImage(bitmap);
     CGContextRef cg = [NSGraphicsContext currentContext].CGContext;
     CGContextSaveGState(cg);
-    CGContextAddEllipseInRect(cg, CGRectMake(kHeadCentre.x - kHeadR, kHeadCentre.y - kHeadR, 2 * kHeadR, 2 * kHeadR));
+    CGContextAddEllipseInRect(cg, CGRectMake(d.centre.x - d.r, d.centre.y - d.r, 2 * d.r, 2 * d.r));
     CGContextClip(cg);
     CGContextSetInterpolationQuality(cg, kCGInterpolationHigh);
     // The view is flipped: flip the image back so row 0 is at the top.
-    CGContextTranslateCTM(cg, 0, kHeadCentre.y + kHeadR);
+    CGContextTranslateCTM(cg, 0, d.centre.y + d.r);
     CGContextScaleCTM(cg, 1, -1);
-    CGContextTranslateCTM(cg, 2 * kHeadCentre.x, 0); // mirrored left to right, like the markers
+    CGContextTranslateCTM(cg, 2 * d.centre.x, 0); // mirrored left to right, like the markers
     CGContextScaleCTM(cg, -1, 1);
-    CGContextDrawImage(cg, CGRectMake(kHeadCentre.x - kHeadR, 0, 2 * kHeadR, 2 * kHeadR), image);
+    CGContextDrawImage(cg, CGRectMake(d.centre.x - d.r, 0, 2 * d.r, 2 * d.r), image);
     CGContextRestoreGState(cg);
     CGImageRelease(image);
     CGContextRelease(bitmap);
     CGColorSpaceRelease(space);
 }
 
-- (void)drawMembrane {
-    NSBezierPath* rim = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(kHeadCentre.x - kHeadR - 4, kHeadCentre.y - kHeadR - 4,
-                                                                         2 * kHeadR + 8, 2 * kHeadR + 8)];
+// A head's rim, dark ground and motion.
+- (void)drawRim:(Disc)d u:(const float*)u scale:(float)loudest {
+    NSBezierPath* rim = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(d.centre.x - d.r - 4, d.centre.y - d.r - 4, 2 * d.r + 8, 2 * d.r + 8)];
     [rgb(16, 18, 20) setFill];
     [rim fill];
     rim.lineWidth = 3;
     [rgb(74, 80, 88) setStroke];
     [rim stroke];
-    [self drawHeadPicture];
+    [self drawPicture:u disc:d scale:loudest];
+}
+
+- (void)drawMembrane {
+    [self drawRim:kTopDisc u:picture_.u scale:envelope_];
     // The strike line: the mallet hits along it, and angles count from it.
     NSBezierPath* strike = [NSBezierPath bezierPath];
     [strike moveToPoint:kHeadCentre];
@@ -567,38 +608,87 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     [[amber() colorWithAlphaComponent:0.45] setStroke];
     [strike stroke];
 
-    [self drawSnares];
+    if (![self snaresBelow]) [self drawSnares];
     const HeadMark order[] = {HeadMark::Snares, HeadMark::SnareTurn, HeadMark::Marble, HeadMark::Actuator, HeadMark::PickupLeft,
                               HeadMark::PickupRight, HeadMark::Mallet, HeadMark::Bow};
-    for (HeadMark m : order) {
-        double x, y;
-        bool on;
-        [self marker:m x:&x y:&y on:&on];
-        if ((m == HeadMark::Snares || m == HeadMark::SnareTurn) && !on) continue; // no snares, no handles
-        const NSPoint p = [self screenX:x y:y];
-        const NSRect r = NSMakeRect(p.x - 11, p.y - 11, 22, 22);
-        NSColor* colour = m == HeadMark::Marble ? stone()
-                          : (m == HeadMark::PickupLeft || m == HeadMark::PickupRight) ? teal()
-                          : (m == HeadMark::Snares || m == HeadMark::SnareTurn) ? steel()
-                                                                                 : amber();
-        const bool filled = m == HeadMark::Mallet || m == HeadMark::Marble || m == HeadMark::PickupLeft || m == HeadMark::PickupRight;
-        NSGraphicsContext* g = [NSGraphicsContext currentContext];
-        [g saveGraphicsState];
-        if (!on) CGContextSetAlpha(g.CGContext, 0.4);
-        NSBezierPath* shape = m == HeadMark::Actuator ? [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 1, 1) xRadius:5 yRadius:5]
-                                                    : [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(r, 1, 1)];
-        [(filled ? colour : panel()) setFill];
-        [shape fill];
-        shape.lineWidth = 2;
-        [colour setStroke];
-        [shape stroke];
-        NSString* tag = m == HeadMark::Marble ? @"" : m == HeadMark::Actuator ? @"A" : m == HeadMark::PickupLeft ? @"L"
-                      : m == HeadMark::PickupRight ? @"R" : m == HeadMark::Mallet ? @"M" : m == HeadMark::Snares ? @"S"
-                      : m == HeadMark::SnareTurn ? @"\u21BB" : @"B";
-        text(tag, NSMakeRect(r.origin.x, r.origin.y + 4, 22, 14), 11, filled ? ground() : colour, NSFontWeightBold, NSTextAlignmentCenter);
-        [g restoreGraphicsState];
-    }
+    for (HeadMark m : order)
+        if ([self discFor:m].r == kHeadR) [self drawMark:m];
     [self drawLegend];
+}
+
+- (void)drawMark:(HeadMark)m {
+    double x, y;
+    bool on;
+    [self marker:m x:&x y:&y on:&on];
+    if ((m == HeadMark::Snares || m == HeadMark::SnareTurn) && !on) return; // no snares, no handles
+    const NSPoint p = [self screenX:x y:y on:[self discFor:m]];
+    const NSRect r = NSMakeRect(p.x - 11, p.y - 11, 22, 22);
+    NSColor* colour = m == HeadMark::Marble ? stone()
+                      : (m == HeadMark::PickupLeft || m == HeadMark::PickupRight) ? teal()
+                      : (m == HeadMark::Snares || m == HeadMark::SnareTurn) ? steel()
+                                                                             : amber();
+    const bool filled = m == HeadMark::Mallet || m == HeadMark::Marble || m == HeadMark::PickupLeft || m == HeadMark::PickupRight;
+    NSGraphicsContext* g = [NSGraphicsContext currentContext];
+    [g saveGraphicsState];
+    if (!on) CGContextSetAlpha(g.CGContext, 0.4);
+    NSBezierPath* shape = m == HeadMark::Actuator ? [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 1, 1) xRadius:5 yRadius:5]
+                                                : [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(r, 1, 1)];
+    [(filled ? colour : panel()) setFill];
+    [shape fill];
+    shape.lineWidth = 2;
+    [colour setStroke];
+    [shape stroke];
+    NSString* tag = m == HeadMark::Marble ? @"" : m == HeadMark::Actuator ? @"A" : m == HeadMark::PickupLeft ? @"L"
+                  : m == HeadMark::PickupRight ? @"R" : m == HeadMark::Mallet ? @"M" : m == HeadMark::Snares ? @"S"
+                  : m == HeadMark::SnareTurn ? @"\u21BB" : @"B";
+    text(tag, NSMakeRect(r.origin.x, r.origin.y + 4, 22, 14), 11, filled ? ground() : colour, NSFontWeightBold, NSTextAlignmentCenter);
+    [g restoreGraphicsState];
+}
+
+// Two or more choices side by side; the chosen one filled.
+- (void)drawChoice:(uint32_t)id in:(NSRect)f names:(NSArray<NSString*>*)names dim:(bool)dim {
+    NSGraphicsContext* g = [NSGraphicsContext currentContext];
+    [g saveGraphicsState];
+    if (dim) CGContextSetAlpha(g.CGContext, 0.4);
+    fillRound(f, 7, rgb(30, 34, 39), line());
+    const NSUInteger n = names.count;
+    const CGFloat w = (f.size.width - 4) / n;
+    const int chosen = int(std::lround(values_[id]));
+    for (NSUInteger i = 0; i < n; ++i) {
+        const NSRect r = NSMakeRect(f.origin.x + 2 + w * i, f.origin.y + 2, w, f.size.height - 4);
+        if (int(i) == chosen) fillRound(r, 5, ink());
+        text(names[i], NSMakeRect(r.origin.x, r.origin.y + 5, r.size.width, 16), 11.5, int(i) == chosen ? ground() : muted(),
+             NSFontWeightSemibold, NSTextAlignmentCenter);
+    }
+    [g restoreGraphicsState];
+}
+
+// The bottom head: its motion, the snares when they lie on it, its choices
+// and what it rings at.
+- (void)drawBottom {
+    const bool on = [self bottomOn];
+    NSGraphicsContext* g = [NSGraphicsContext currentContext];
+    [g saveGraphicsState];
+    if (!on) CGContextSetAlpha(g.CGContext, 0.4);
+    static const float flat[HeadPicture::kSide * HeadPicture::kSide] = {};
+    [self drawRim:kBottomDisc u:(on && havePicture_ && picture_.bottomOn ? picture_.bottomU : flat) scale:bottomEnvelope_];
+    [g restoreGraphicsState];
+    if ([self snaresBelow]) {
+        [self drawSnares];
+        [self drawMark:HeadMark::Snares];
+        [self drawMark:HeadMark::SnareTurn];
+    }
+    [self drawChoice:kBottomHead in:kBottomOnRect names:@[ @"Off", @"On" ] dim:false];
+    [self drawChoice:kSnareSide in:kSnareSideRect names:@[ @"Snares on top", @"Below" ] dim:!on || values_[kSnarePress] <= 0];
+    // What it rings at, against the top head.
+    const double radius = havePicture_ && picture_.cells > 0 ? picture_.radius : values_[kSize] * 1e-2;
+    const double top = havePicture_ && picture_.cells > 0 ? picture_.waveSpeed : values_[kTension];
+    const double speed = havePicture_ && picture_.bottomOn ? picture_.bottomWaveSpeed : top * std::pow(2.0, values_[kBottomTune] / 12.0);
+    const double hz = 2.404825557695773 * speed / (2.0 * M_PI * radius);
+    NSString* s = values_[kShellDepth] <= 0
+                      ? @"The bottom head is joined to the top one by the air between them: raise Shell Depth to close the drum."
+                      : [NSString stringWithFormat:@"About %.0f Hz on its own. Through the air, the two heads ring together.", hz];
+    text(s, NSMakeRect(kBottomCtlX, kBottomY + 172, kBottomCtlW, 60), 11, muted());
 }
 
 // The snare wires: a line for each, along its chord, brighter while they buzz.
@@ -614,8 +704,9 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
         if (std::fabs(across) >= 0.995) continue;
         const double half = std::sqrt(1.0 - across * across);
         const double mx = -across * std::sin(a), my = across * std::cos(a);
-        [wires moveToPoint:[self screenX:mx - half * std::cos(a) y:my - half * std::sin(a)]];
-        [wires lineToPoint:[self screenX:mx + half * std::cos(a) y:my + half * std::sin(a)]];
+        const Disc d = [self discFor:HeadMark::Snares];
+        [wires moveToPoint:[self screenX:mx - half * std::cos(a) y:my - half * std::sin(a) on:d]];
+        [wires lineToPoint:[self screenX:mx + half * std::cos(a) y:my + half * std::sin(a) on:d]];
     }
     wires.lineWidth = 1.2;
     [[steel() colorWithAlphaComponent:0.3 + 0.7 * std::min(1.0f, snareGlow_)] setStroke];
@@ -649,7 +740,8 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
         {@"Actuator", values_[kActDrive] <= 0 ? @"off" : where(values_[kActPos], values_[kActAngle]), amber(), false},
         {@"Marble", values_[kMarbleMass] <= 0 ? @"off" : where(values_[kMarblePos], values_[kMarbleAngle]), stone(), true},
         {@"Snares", values_[kSnarePress] <= 0 ? @"off"
-                                               : [NSString stringWithFormat:@"%.0f wires · %+.0f%% · %.0f°", std::round(values_[kSnareStrands]),
+                                               : [NSString stringWithFormat:@"%.0f wires%@ · %+.0f%% · %.0f°", std::round(values_[kSnareStrands]),
+                                                                            [self snaresBelow] ? @" below" : @"",
                                                                             values_[kSnarePos] * 100.0, values_[kSnareAngle]],
          steel(), false},
         {@"Pickups", [NSString stringWithFormat:@"%.0f%% · %.0f° ± %.0f°", values_[kPickup] * 100.0, values_[kPickupAngle],
@@ -757,7 +849,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
         bool on;
         [self marker:m x:&x y:&y on:&on];
         if ((m == HeadMark::Snares || m == HeadMark::SnareTurn) && !on) continue;
-        const NSPoint q = [self screenX:x y:y];
+        const NSPoint q = [self screenX:x y:y on:[self discFor:m]];
         if (std::hypot(p.x - q.x, p.y - q.y) <= 13) return m;
     }
     return HeadMark::None;
@@ -785,7 +877,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
 - (void)set:(uint32_t)id to:(double)v {
     const ParamSpec& s = kParams[id];
     v = std::clamp(v, s.min, s.max);
-    if (id == kRootKey || id == kBendRange || id == kExciter || id == kSnareStrands || id == kShellMaterial) v = std::round(v);
+    if (isStepped(id)) v = std::round(v);
     values_[id] = v;
     host_->edit(id, v);
     [self setNeedsDisplay:YES];
@@ -814,6 +906,14 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     const NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
     if (NSPointInRect(p, kSettingsRect)) {
         [self showSettings:event];
+        return;
+    }
+    if (NSPointInRect(p, kBottomOnRect)) {
+        [self setOnce:kBottomHead to:p.x < NSMidX(kBottomOnRect) ? 0 : 1];
+        return;
+    }
+    if (NSPointInRect(p, kSnareSideRect)) {
+        [self setOnce:kSnareSide to:p.x < NSMidX(kSnareSideRect) ? 0 : 1];
         return;
     }
     if (NSPointInRect(p, kExciterRect)) {
@@ -870,7 +970,8 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
         return;
     }
     if (dragMarker_ == HeadMark::None) return;
-    const double x = (kHeadCentre.x - p.x) / kHeadR, y = (kHeadCentre.y - p.y) / kHeadR; // mirrored: see screenX
+    const Disc d = [self discFor:dragMarker_];
+    const double x = (d.centre.x - p.x) / d.r, y = (d.centre.y - p.y) / d.r; // mirrored: see screenX
     const double r = std::hypot(x, y);
     double deg = std::atan2(y, x) * 180.0 / M_PI;
     if (deg < 0) deg += 360.0;

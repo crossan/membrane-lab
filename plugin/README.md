@@ -97,6 +97,11 @@ it for each package, so reports name the build.
 | Shell Mic | 0 (off) – 100%, the shell in the mix | 0 | at once (puts it on or takes it off) |
 | Shell Material | Maple, Birch, Acrylic, Brass, Steel | Maple | at once, keeps ringing |
 | Shell Thickness | 1–15 mm | 6 mm | at once, keeps ringing |
+| Bottom Head | Off, On (needs Shell Depth) | Off | at once (a new grid: waits for a mallet still on the head) |
+| Bottom Tune | −24 to +24 semitones from the top head | +2 | at once |
+| Bottom Decay | 0.025–10 s, to fall by 60 dB | 1.5 s | at once |
+| Bottom Mic | 0–100%, the bottom head in the mix | 0% | at once |
+| Snares On | Top, Bottom (when there is a bottom head) | Bottom | at once (moves them) |
 
 Decay is stored as twice its time to fall by 60 dB, and shown as the true
 time: up to 0.4.0 the head's loss was set as if Decay were twice what it

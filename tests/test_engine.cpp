@@ -261,7 +261,7 @@ void gridChangeAndTheMallet() {
     e.render(l.data(), r.data(), 64);
     e.setParam(membrane::kSize, 20.0); // mallet on: pending
     e.noteOn(1.0);                     // same sample: the new hit gets the new grid
-    const int want = e.wantedCells(e.headParams());
+    const int want = e.wantedCells();
     check(!e.gridPending() && e.membrane()->cells() == want, "a hit applies a pending grid change (cells)",
           double(e.membrane()->cells()));
 
@@ -950,6 +950,84 @@ void shellInTheDrum() {
     check(!shelled.scene()->shell().on(), "Shell Mic 0 takes it away", 0);
 }
 
+// The bottom head: needs the air, shares the grid, is heard through Bottom
+// Mic, and carries the snares when it's there.
+void bottomHeadInTheDrum() {
+    DrumEngine e;
+    e.activate(48000.0);
+    check(e.scene()->bottom() == nullptr, "no bottom head by default", 0);
+    e.setParam(membrane::kBottomHead, 1.0);
+    check(e.scene()->bottom() == nullptr, "an open drum has no bottom head (it needs the air)", 0);
+    e.setParam(membrane::kShellDepth, 20.0);
+    const auto* bottom = e.scene()->bottom();
+    check(bottom && bottom->cells() == e.membrane()->cells(), "Shell Depth brings it, on the top head's grid", bottom ? bottom->cells() : 0);
+    const double ratio = bottom ? bottom->params().waveSpeed / e.membrane()->params().waveSpeed : 0.0;
+    check(std::fabs(ratio - std::pow(2.0, 2.0 / 12.0)) < 1e-9, "tuned Bottom Tune (2 st) above the top", ratio);
+    // Heard: a hit with Bottom Mic up differs from one without.
+    e.noteOn(0.8);
+    const auto quiet = renderSeconds(e, 0.3);
+    e.setParam(membrane::kBottomMic, 100.0);
+    e.noteOn(0.8);
+    const auto heard = renderSeconds(e, 0.3);
+    std::vector<float> diff(heard.size());
+    for (std::size_t n = 0; n < heard.size(); ++n) diff[n] = heard[n] - quiet[n];
+    const double share = rms(diff, 0, diff.size()) / rms(quiet, 0, quiet.size());
+    std::printf("      bottom head at 100%%: %.1f dB against the top\n", 20.0 * std::log10(share));
+    check(share > 0.01 && std::isfinite(share), "Bottom Mic brings it into the mix (rms ratio)", share);
+    // The snares go on it.
+    e.setParam(membrane::kSnarePress, 4.0);
+    check(e.scene()->snaresOnBottom(), "the snares lie on the bottom head (Snares On: Bottom)", 0);
+    e.noteOn(1.0);
+    int apart = 0;
+    std::vector<float> l(64), r(64);
+    for (int b = 0; b < 48000 / 64 / 2; ++b) {
+        e.render(l.data(), r.data(), 64);
+        apart = std::max(apart, e.scene()->snares().apart());
+    }
+    check(apart > 0, "a hit on the top head throws the wires off the bottom one", apart);
+    e.setParam(membrane::kSnareSide, 0.0);
+    check(!e.scene()->snaresOnBottom() && e.scene()->snares().on(), "Snares On: Top moves them up", 0);
+    e.setParam(membrane::kSnareSide, 1.0);
+    // Retuned, a new size and a note, while ringing.
+    e.noteOn(1.0);
+    e.setParam(membrane::kBottomTune, -12.0);
+    e.setParam(membrane::kSize, 25.0);
+    e.setParam(membrane::kKeyTrack, 100.0);
+    e.noteOn(1.0, 72);
+    const auto after = renderSeconds(e, 0.3);
+    bottom = e.scene()->bottom();
+    check(bottom && bottom->cells() == e.membrane()->cells() && e.scene()->snaresOnBottom() && std::isfinite(peakOf(after)) && peakOf(after) < 1.0,
+          "it stays through retuning, new grids and notes, finite", peakOf(after));
+    e.setParam(membrane::kBottomHead, 0.0);
+    check(e.scene()->bottom() == nullptr && !e.scene()->snaresOnBottom() && e.scene()->snares().on(),
+          "switched off, it goes and the snares move to the top", 0);
+}
+
+// The Grid Budget counts everything: both heads, the snares' touch points
+// and the shell.
+void budgetCountsEverything() {
+    double worst = 0.0;
+    for (double budget : {10.0, 20.0, 60.0}) {
+        DrumEngine e;
+        e.activate(48000.0);
+        e.setParam(membrane::kSize, 30.0);
+        e.setParam(membrane::kTension, 50.0);
+        e.setParam(membrane::kShellDepth, 30.0);
+        e.setParam(membrane::kBottomHead, 1.0);
+        e.setParam(membrane::kSnarePress, 4.0);
+        e.setParam(membrane::kSnareStrands, 24.0);
+        e.setParam(membrane::kShellMic, 50.0);
+        e.setParam(membrane::kGridBudget, budget);
+        e.noteOn(0.5);
+        const double points = double(e.membrane()->interiorPoints());
+        const double work = 2.0 * 1.3 * points + DrumEngine::kTouchCost * e.scene()->snares().touches() + DrumEngine::kShellCost;
+        const double share = work / (budget * 1000.0);
+        std::printf("      budget %2.0fk: %.0f points a head, %d touch points: %.2f of it\n", budget, points, e.scene()->snares().touches(), share);
+        worst = std::max(worst, budget >= 20.0 ? share : 0.0); // under 20k, 24 wires alone are over budget: the heads keep a quarter
+    }
+    check(worst <= 1.0, "two heads, 24 wires and the shell stay within the budget (worst share)", worst);
+}
+
 // A hand on the bow marker plays the bow with no note: Bow Force, at the
 // hand's speed; letting go lifts it.
 void handBowPlays() {
@@ -991,6 +1069,8 @@ int main() {
     snaresInTheDrum();
     handBowPlays();
     shellInTheDrum();
+    bottomHeadInTheDrum();
+    budgetCountsEverything();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);
     return failures ? 1 : 0;
 }

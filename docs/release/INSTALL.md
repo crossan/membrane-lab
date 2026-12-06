@@ -7,11 +7,22 @@ about anything that sounds wrong, crashes, or is confusing.
 
 ## New in this version
 
+- **A bottom head.** Switch on **Bottom Head** (in the new panel below the
+  Head controls) for a second, resonant head closing the shell, joined to
+  the top one by the air inside, so it needs Shell Depth. The drum rings
+  longer and fuller; tune it against the top head with **Bottom Tune**,
+  and hear it directly with **Bottom Mic**. Its own picture shows it move.
+  See "Bottom head" and the Bottom head appendix in the manual.
+- **Snares underneath**, as on a real snare drum: with a bottom head, the
+  wires lie on it (**Snares On**: Bottom), and the air carries the hit to
+  them. Their handles are drawn on the bottom head's picture.
+- **Grid Budget now counts everything:** a bottom head, the snares and the
+  shell. Big drums with many snare strands may sound a little less
+  detailed than before, but they stay within the CPU you set.
 - **The window is regrouped.** Pitch is now on the left, with the
   exciters. On the right, from the top: On the head (the snares, then the
   marble), Body and shell (Shell Depth, Port, and the shell's Material and
   Thickness, with the notes it rings at), then Pickups just above Level.
-  The centre keeps room for new kinds of drum head to come.
 
 Version 0.5.0 brought the ringing shell and the bigger window, and made
 Decay show its true time; 0.4.0 the snares, bowing with the mouse and the

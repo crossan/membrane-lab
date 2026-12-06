@@ -103,6 +103,9 @@ const char* unitOf(uint32_t id) {
     case kSnareAngle: return "deg";
     case kShellMic: return "%";
     case kShellThickness: return "mm";
+    case kBottomTune: return "st";
+    case kBottomDecay: return "s";
+    case kBottomMic: return "%";
     case kGlide: return "ms";
     case kBendRange: return "st";
     default: return "";
@@ -111,6 +114,19 @@ const char* unitOf(uint32_t id) {
 
 const char* const kExciterNames[3] = {"Mallet", "Bow", "Mallet + Bow"};
 const char* const kMaterialNames[5] = {"Maple", "Birch", "Acrylic", "Brass", "Steel"};
+const char* const kOffOn[2] = {"Off", "On"};
+const char* const kSides[2] = {"Top", "Bottom"};
+
+// A choice's names, and how many.
+const char* const* choiceNames(uint32_t id, int& count) {
+    switch (id) {
+    case kExciter: count = 3; return kExciterNames;
+    case kShellMaterial: count = 5; return kMaterialNames;
+    case kBottomHead: count = 2; return kOffOn;
+    case kSnareSide: count = 2; return kSides;
+    default: count = 0; return nullptr;
+    }
+}
 
 } // namespace
 
@@ -298,9 +314,8 @@ bool MembranePlugin::paramsInfo(uint32_t index, clap_param_info* info) const noe
     std::memset(info, 0, sizeof(*info));
     info->id = s.id;
     info->flags = CLAP_PARAM_IS_AUTOMATABLE;
-    if (index == kRootKey || index == kBendRange || index == kExciter || index == kSnareStrands || index == kShellMaterial)
-        info->flags |= CLAP_PARAM_IS_STEPPED; // whole notes, choices
-    if (index == kExciter || index == kShellMaterial) info->flags |= CLAP_PARAM_IS_ENUM;
+    if (isStepped(index)) info->flags |= CLAP_PARAM_IS_STEPPED; // whole notes, choices
+    if (isChoice(index)) info->flags |= CLAP_PARAM_IS_ENUM;
     info->cookie = nullptr;
     std::snprintf(info->name, sizeof(info->name), "%s", s.name);
     std::snprintf(info->module, sizeof(info->module), "%s", s.module);
@@ -344,10 +359,22 @@ bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, 
         std::snprintf(display, size, "%.0f deg", value);
         break;
     case kExciter:
-        std::snprintf(display, size, "%s", kExciterNames[std::clamp(static_cast<int>(std::lround(value)), 0, 2)]);
-        break;
     case kShellMaterial:
-        std::snprintf(display, size, "%s", kMaterialNames[std::clamp(static_cast<int>(std::lround(value)), 0, 4)]);
+    case kBottomHead:
+    case kSnareSide: {
+        int count = 0;
+        const char* const* names = choiceNames(id, count);
+        std::snprintf(display, size, "%s", names[std::clamp(static_cast<int>(std::lround(value)), 0, count - 1)]);
+        break;
+    }
+    case kBottomTune:
+        std::snprintf(display, size, "%+.1f st", value);
+        break;
+    case kBottomDecay:
+        std::snprintf(display, size, "%.3g s", value);
+        break;
+    case kBottomMic:
+        std::snprintf(display, size, "%.0f%%", value);
         break;
     case kShellMic:
         if (value <= 0.0) std::snprintf(display, size, "off");
@@ -428,19 +455,15 @@ bool MembranePlugin::paramsTextToValue(clap_id id, const char* display, double* 
         *value = 0.0;
         return true;
     }
-    if (id == kExciter) { // a name, longest first ("Mallet + Bow" starts like "Mallet"), or a number
-        for (int i = 2; i >= 0; --i)
-            if (strncasecmp(display, kExciterNames[i], std::strlen(kExciterNames[i])) == 0) {
+    if (isChoice(id)) { // a name, longest first ("Mallet + Bow" starts like "Mallet"), or a number
+        int count = 0;
+        const char* const* names = choiceNames(id, count);
+        for (int i = count - 1; i >= 0; --i)
+            if (strncasecmp(display, names[i], std::strlen(names[i])) == 0) {
                 *value = i;
                 return true;
             }
     }
-    if (id == kShellMaterial)
-        for (int i = 0; i < 5; ++i)
-            if (strncasecmp(display, kMaterialNames[i], std::strlen(kMaterialNames[i])) == 0) {
-                *value = i;
-                return true;
-            }
     double v = std::strtod(display, &end);
     if (end == display) return false;
     if (id == kHardness) v = v > 0 ? std::log10(v) : kParams[id].min;

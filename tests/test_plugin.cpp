@@ -206,7 +206,7 @@ int main() {
         if (std::strcmp(info.name, "Actuator Drive") == 0) driveId = info.id;
         if (std::strcmp(info.name, "Exciter") == 0) exciterId = info.id;
     }
-    check(nParams == 49 && infoOk, "49 parameters, info, defaults, text round trip", nParams);
+    check(nParams == 54 && infoOk, "54 parameters, info, defaults, text round trip", nParams);
 
     // Process: silence, then a hit placed at frame 100 of a block.
     check(plugin->activate(plugin, 48000.0, 1, 512) && plugin->start_processing(plugin), "activate and start processing", 1);

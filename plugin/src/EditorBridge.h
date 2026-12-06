@@ -30,6 +30,9 @@ struct HeadPicture {
     bool marbleOn = false;
     float marbleX = 0, marbleY = 0;    // where the marble has rolled, units of the radius
     float snareBuzz = 0;               // the share of the snares' touch points off the head now
+    bool bottomOn = false;             // the bottom head, when there is one:
+    float bottomU[kSide * kSide] = {}; // its displacement, as u (seen from below, like the top head)
+    float bottomWaveSpeed = 0;         // m/s
 };
 
 // One writer, one reader, no locks, nothing allocated: the writer fills

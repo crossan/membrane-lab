@@ -88,6 +88,11 @@ enum ParamId : uint32_t {
     kShellMic = 46,
     kShellMaterial = 47,
     kShellThickness = 48,
+    kBottomHead = 49,
+    kBottomTune = 50,
+    kBottomDecay = 51,
+    kBottomMic = 52,
+    kSnareSide = 53,
     kParamCount
 };
 
@@ -180,10 +185,25 @@ inline constexpr ParamSpec kParams[kParamCount] = {
     {kShellMic, "Shell Mic", "Shell", 0.0, 100.0, 0.0, Applies::Live},           // %
     {kShellMaterial, "Shell Material", "Shell", 0.0, 4.0, 0.0, Applies::Live},   // Maple, Birch, Acrylic, Brass, Steel
     {kShellThickness, "Shell Thickness", "Shell", 1.0, 15.0, 6.0, Applies::Live}, // mm, the wall
+    // A second head closing the shell's other end, joined to the top one by the air inside (so it
+    // needs Shell Depth). It has the top head's size and settings, tuned apart, with its own decay.
+    {kBottomHead, "Bottom Head", "Bottom Head", 0.0, 1.0, 0.0, Applies::Live},       // Off, On
+    {kBottomTune, "Bottom Tune", "Bottom Head", -24.0, 24.0, 2.0, Applies::Live},    // semitones from the top head
+    {kBottomDecay, "Bottom Decay", "Bottom Head", 0.025, 10.0, 1.5, Applies::Live},  // s, its time to fall by 60 dB
+    {kBottomMic, "Bottom Mic", "Bottom Head", 0.0, 100.0, 0.0, Applies::Live},       // %, the bottom head in the mix
+    {kSnareSide, "Snares On", "Snares", 0.0, 1.0, 1.0, Applies::Live},               // Top, Bottom (when there is one)
 };
 
 // Decay's stored value to the head's time to fall by 60 dB, s; see kParams.
 constexpr double decaySeconds(double stored) { return 0.5 * stored; }
+
+// Parameters that take whole numbers: semitones, choices, wires.
+constexpr bool isStepped(uint32_t id) {
+    return id == kRootKey || id == kBendRange || id == kExciter || id == kSnareStrands || id == kShellMaterial || id == kBottomHead ||
+           id == kSnareSide;
+}
+// Choices, shown by name.
+constexpr bool isChoice(uint32_t id) { return id == kExciter || id == kShellMaterial || id == kBottomHead || id == kSnareSide; }
 
 class DrumEngine {
 public:
@@ -198,14 +218,16 @@ public:
         stopGlide(keyPitch());
         const MembraneParams p = headParams();
         const std::size_t maxSide = cellsCap(effectivePointCap(kParams[kGridBudget].max, 1.0)) + 3;
-        for (auto& head : heads_) {
-            head = std::make_unique<CircularMembrane<float>>(p);
-            head->reserve(maxSide);
-        }
+        for (auto* set : {&heads_, &bottoms_})
+            for (auto& head : *set) {
+                head = std::make_unique<CircularMembrane<float>>(p);
+                head->reserve(maxSide);
+            }
         live_ = 0;
-        heads_[live_]->configure(p, wantedCells(p));
+        heads_[live_]->configure(p, std::min(wantedCells(), CircularMembrane<float>::cellsFor(p)));
         scene_ = std::make_unique<Drum<float>>(*heads_[live_]);
         scene_->reserve(maxSide);
+        scene_->setSnaresBelow(values_[kSnareSide] > 0.5);
         applyPickup();
         applyCavity();
         applyMarble();
@@ -213,6 +235,8 @@ public:
         applyBow(true);
         applySnares();
         applyShell();
+        asleep_ = true;
+        updateGrid(true); // the bottom head, and the budget with the snares and the shell counted
         bowEase_ = 1.0 - std::exp(-1.0 / (kBowEaseTime * sampleRate_));
         bowForce_ = bowSpeed_ = 0.0;
         limitGain_ = 1.0f;
@@ -224,6 +248,7 @@ public:
     void deactivate() {
         scene_.reset();
         for (auto& head : heads_) head.reset();
+        for (auto& head : bottoms_) head.reset();
         gridPending_ = false;
     }
     bool active() const { return heads_[0] != nullptr; }
@@ -234,8 +259,7 @@ public:
     void setParam(uint32_t id, double value) {
         if (id >= kParamCount) return;
         value = std::clamp(value, kParams[id].min, kParams[id].max);
-        if (id == kRootKey || id == kBendRange || id == kExciter || id == kSnareStrands || id == kShellMaterial)
-            value = std::round(value); // whole semitones, choices, wires
+        if (isStepped(id)) value = std::round(value); // whole semitones, choices, wires
         if (values_[id] == value) return;
         values_[id] = value;
         if (kParams[id].applies == Applies::NextHit || !active()) return;
@@ -254,10 +278,10 @@ public:
         case kStretch:
         case kBendRange:
         case kGridBudget: updateGrid(false); break;
-        case kShellDepth: // the cavity is in the CPU budget: the grid may change too
-            updateGrid(false);
+        case kShellDepth: // the cavity is in the CPU budget, and the bottom head needs it: the grid may change too
             applyCavity();
             applyShell();
+            updateGrid(false);
             break;
         case kPortSize: applyCavity(); break;
         case kMarbleMass:
@@ -284,9 +308,24 @@ public:
         case kSnareTension:
         case kSnareDecay:
         case kSnarePos:
-        case kSnareAngle: applySnares(); break;
-        case kShellMic: // on or off; otherwise read as each block renders
-            if ((value > 0.0) != scene_->shell().on()) applyShell();
+        case kSnareAngle:
+            applySnares();
+            updateGrid(false); // the wires' touch points are in the CPU budget
+            break;
+        case kShellMic: // on or off (and in the CPU budget); otherwise read as each block renders
+            if ((value > 0.0) != scene_->shell().on()) {
+                applyShell();
+                updateGrid(false);
+            }
+            break;
+        case kBottomHead:
+        case kBottomTune: updateGrid(false); break;
+        case kBottomDecay:
+            if (CircularMembrane<float>* b = scene_->bottom()) b->setT60(value);
+            break;
+        case kSnareSide:
+            scene_->setSnaresBelow(value > 0.5);
+            updateGrid(false); // the wires' touch points may change
             break;
         case kShellMaterial:
         case kShellThickness: applyShell(); break;
@@ -453,6 +492,9 @@ public:
             const auto& shell = scene_->shell();
             const float shellGain = static_cast<float>(values_[kShellMic] * 1e-2 * kShellScale);
             const bool body = shell.on();
+            const CircularMembrane<float>* bottom = scene_->bottom();
+            const float bottomGain = static_cast<float>(values_[kBottomMic] * 1e-2);
+            const bool below = bottom && bottomGain > 0.0f;
             const double force = values_[kActDrive];
             for (uint32_t n = done; n < end; ++n) {
                 if (driven) scene_->drive(force * side(sideLeft, sideRight, n));
@@ -460,6 +502,10 @@ public:
                 const float head = scene_->step();
                 const float mic = port ? portGain * static_cast<float>(air.portVelocity()) : 0.0f; // the same frame
                 float l = head + mic, r = drum.velocityAt(right_) + mic;
+                if (below) { // heard from the same side as the top head: its u points the other way
+                    l -= bottomGain * scene_->bottomOut();
+                    r -= bottomGain * bottom->velocityAt(bottomRight_);
+                }
                 if (body) {
                     l += shellGain * static_cast<float>(shell.left());
                     r += shellGain * static_cast<float>(shell.right());
@@ -523,6 +569,7 @@ public:
             p.cells = 0;
             p.marbleOn = false;
             p.snareBuzz = 0;
+            p.bottomOn = false;
             return;
         }
         const CircularMembrane<float>& head = *heads_[live_];
@@ -537,6 +584,11 @@ public:
         p.marbleY = static_cast<float>(marble.y());
         const auto& wires = scene_->snares();
         p.snareBuzz = wires.on() && wires.touches() > 0 ? static_cast<float>(wires.apart()) / wires.touches() : 0.0f;
+        const CircularMembrane<float>* bottom = scene_->bottom();
+        p.bottomOn = bottom != nullptr;
+        if (bottom && p.awake) bottom->sampleDisplacement(HeadPicture::kSide, p.bottomU);
+        else std::fill(std::begin(p.bottomU), std::end(p.bottomU), 0.0f);
+        p.bottomWaveSpeed = bottom ? static_cast<float>(bottom->params().waveSpeed) : 0.0f;
     }
     // The lowest gain the safety limiter has applied since the last call: 1
     // if it never acted. For tests.
@@ -569,12 +621,40 @@ public:
         return p;
     }
 
-    // Cells across the diameter for p: as fine as the stability limit allows,
-    // but no more than effectivePointCap() points.
-    int wantedCells(const MembraneParams& p) const {
-        const int cap = static_cast<int>(
-            cellsCap(effectivePointCap(values_[kGridBudget], costPerPoint(p, values_[kShellDepth] > 0))));
-        return std::max(1, std::min(CircularMembrane<float>::cellsFor(p), cap));
+    // The bottom head the settings describe: the top head's, tuned Bottom
+    // Tune apart, with its own decay.
+    MembraneParams bottomParams() const { return asBottom(headParams()); }
+    // Whether there is a bottom head: switched on, and air to join it to the top.
+    bool bottomOn() const { return values_[kBottomHead] > 0.5 && values_[kShellDepth] > 0.0; }
+
+    // Cells across the diameter, the same for both heads: as fine as the
+    // stability limits allow, but within the Grid Budget (pointCap()).
+    int wantedCells() const {
+        const MembraneParams top = gridParams();
+        int cells = CircularMembrane<float>::cellsFor(top);
+        if (bottomOn()) cells = std::min(cells, CircularMembrane<float>::cellsFor(asBottom(top)));
+        return std::max(1, std::min(cells, static_cast<int>(cellsCap(pointCap()))));
+    }
+
+    // Points each head may have. The Grid Budget pays first for the work
+    // that doesn't scale with the grid (the snares' touch points, the shell),
+    // then shares the rest between the heads by their cost per point. It
+    // always leaves the heads at least a quarter of it.
+    double pointCap() const {
+        const bool air = values_[kShellDepth] > 0.0;
+        double perPoint = costPerPoint(gridParams(), air);
+        if (bottomOn()) perPoint += costPerPoint(asBottom(gridParams()), air);
+        return effectivePointCap(values_[kGridBudget], perPoint, fixedWork());
+    }
+
+    // Work outside the grids, in plain grid points: kTouchCost for each of
+    // the wires' touch points (counted as their nodes, which a fine grid
+    // reaches), kShellCost for the shell.
+    double fixedWork() const {
+        double work = 0.0;
+        if (scene_ && scene_->snares().on()) work += kTouchCost * scene_->snares().nodes(); // the most touch points any grid gives
+        if (values_[kShellMic] > 0.0) work += kShellCost;
+        return work;
     }
 
     // The membrane that is sounding.
@@ -596,6 +676,11 @@ public:
         return 100.0 * kMylarStretchModulus * x * x * x;
     }
 
+    // Measured on the M5 Ultra: a plain grid point costs 0.27 ns a sample, a
+    // snare touch point about 6.3 ns (one Newton step of its own), the shell
+    // about 250 ns whatever the grid.
+    static constexpr double kTouchCost = 24.0, kShellCost = 940.0;
+
     // Cost of a grid point relative to a plain one. Stiffness and stretch each
     // add about one more (measured on the M5 Ultra: stiff 1.8, stretch 2.0,
     // both 2.6). The air cavity's even push on the whole head is one more
@@ -610,8 +695,10 @@ public:
     // is plain points at 48 kHz, scaled down for higher rates and divided by
     // the cost per point. The default, 20, is about a quarter of an M5 Ultra
     // performance core.
-    double effectivePointCap(double thousands, double costPerPoint) const {
-        return thousands * 1000.0 * (48000.0 / std::max(sampleRate_, 48000.0)) / costPerPoint;
+    // `fixed`: work outside the grid, in plain points (see fixedWork()).
+    double effectivePointCap(double thousands, double costPerPoint, double fixed = 0.0) const {
+        const double budget = thousands * 1000.0 * (48000.0 / std::max(sampleRate_, 48000.0));
+        return std::max(budget - fixed, 0.25 * budget) / costPerPoint;
     }
 
 private:
@@ -626,11 +713,14 @@ private:
     // place. New grid: build it in the spare membrane, hand the vibration
     // over, swap. A mallet still on the head finishes its hit on the old grid
     // first, unless `force` (a new hit is about to replace it).
+    // The bottom head comes and goes the same way, on the same grid.
     void updateGrid(bool force) {
-        const MembraneParams p = headParams();
-        const int cells = wantedCells(gridParams());
+        const MembraneParams p = headParams(), pb = asBottom(p);
+        const int cells = wantedCells();
+        const bool below = bottomOn();
         CircularMembrane<float>& old = live();
-        if (cells == old.cells() && old.retune(p)) {
+        CircularMembrane<float>* oldBottom = scene_->bottom();
+        if (cells == old.cells() && below == (oldBottom != nullptr) && old.retune(p) && (!below || oldBottom->retune(pb))) {
             scene_->headRetuned(); // the marble's patch: the spacing changed
             applyCavity(); // the head's area and coefficients moved under the air
             gridPending_ = false;
@@ -646,8 +736,14 @@ private:
         CircularMembrane<float>& next = *heads_[1 - live_];
         next.configure(p, cells);
         if (!asleep_) next.resampleFrom(old);
+        CircularMembrane<float>* nextBottom = nullptr;
+        if (below) {
+            nextBottom = bottoms_[1 - live_].get();
+            nextBottom->configure(pb, cells);
+            if (!asleep_ && oldBottom) nextBottom->resampleFrom(*oldBottom);
+        }
         live_ = 1 - live_;
-        scene_->setHead(live()); // the mallet, if any, was on the old grid
+        scene_->setHeads(live(), nextBottom); // the mallet, if any, was on the old grid
         applyCavity();
         if (rehit) scene_->hitMallet(hit_.strike, 0.0, hit_.speed, hit_.mallet);
         applyPickup();
@@ -810,6 +906,16 @@ private:
         const double aL = (values_[kPickupAngle] - half) * deg, aR = (values_[kPickupAngle] + half) * deg;
         live().setPickup(r * std::cos(aL), r * std::sin(aL));
         right_ = live().pickupAt(r * std::cos(aR), r * std::sin(aR));
+        if (CircularMembrane<float>* b = scene_->bottom()) { // the same places on the bottom head
+            b->setPickup(r * std::cos(aL), r * std::sin(aL));
+            bottomRight_ = b->pickupAt(r * std::cos(aR), r * std::sin(aR));
+        }
+    }
+
+    MembraneParams asBottom(MembraneParams p) const {
+        p.waveSpeed *= std::pow(2.0, values_[kBottomTune] / 12.0);
+        p.t60 = values_[kBottomDecay];
+        return p;
     }
 
     static constexpr uint32_t kGlideChunk = 32;
@@ -869,9 +975,11 @@ private:
     double tuning_ = 0;                // per-note tuning, semitones
     double sampleRate_ = 48000.0;
     std::unique_ptr<CircularMembrane<float>> heads_[2]; // the live one and a spare for grid changes
+    std::unique_ptr<CircularMembrane<float>> bottoms_[2]; // the bottom heads, live with heads_[live_]
     std::unique_ptr<Drum<float>> scene_;                 // the live head and the mallet
     int live_ = 0;
     CircularMembrane<float>::Pickup right_; // on the live head; the left one is the head's own
+    CircularMembrane<float>::Pickup bottomRight_; // the same on the bottom head
     struct Hit { // the last hit, to make it again if the grid changes before it sounds
         MalletParams mallet;
         double speed = 0, strike = 0;
