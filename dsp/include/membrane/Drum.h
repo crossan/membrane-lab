@@ -69,6 +69,7 @@
 // at once, each a contact of its own; see Snares and Drum::solveWithSnares.
 
 #include "membrane/CircularMembrane.h"
+#include "membrane/Shell.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1271,6 +1272,7 @@ public:
         actuator_.reserve(maxSide * maxSide);
         bow_.reserve(maxSide * maxSide);
         snares_.reserve(maxSide);
+        shell_.reserve(maxSide);
     }
 
     // Attach to another membrane, such as one with a new grid that has taken
@@ -1284,6 +1286,7 @@ public:
         actuator_.attach(head);
         bow_.attach(head);
         snares_.attach(head);
+        shell_.attach(head);
     }
 
     // Air under the head (volume 0: none). Applies at once, to a ringing head too.
@@ -1301,7 +1304,18 @@ public:
         actuator_.attach(*head_);
         bow_.attach(*head_);
         snares_.attach(*head_);
+        shell_.attach(*head_);
     }
+
+    // The shell under the head (see ModalShell), or new settings for it,
+    // keeping it ringing. It listens at two angles (rad) round its outside.
+    void setShell(const ShellParams& s) {
+        shell_.setParams(s);
+        shell_.attach(*head_);
+    }
+    void setShellMics(double left, double right) { shell_.setMics(left, right); }
+    void removeShell() { shell_.remove(); }
+    const ModalShell<T>& shell() const { return shell_; }
 
     // Snare wires under the head (see Snares), or new settings for them,
     // keeping them as they move.
@@ -1368,7 +1382,9 @@ public:
         if (bowAt >= 0) bow_.finish(*head_, force[bowAt], next[bowAt]);
         if (wires) snares_.finish(*head_);
         if (air) cavity_.interact(*head_); // the pressure the solve assumed
-        return head_->endStep();
+        const T out = head_->endStep();
+        if (shell_.on()) shell_.step(*head_);
+        return out;
     }
 
     // Silence: the head at rest and no mallet.
@@ -1380,6 +1396,7 @@ public:
         actuator_.settle(*head_);
         bow_.settle();
         snares_.settle(*head_);
+        shell_.reset();
     }
 
     // Membrane (its energy() is per unit density) plus mallet, in joules.
@@ -1565,6 +1582,7 @@ private:
     Bow<T> bow_;
     AirCavity<T> cavity_;
     Snares<T> snares_;
+    ModalShell<T> shell_;
     std::vector<double> touchA1_, touchA2_, touchC_, touchBase_;
     std::vector<Overlap> overlaps_;
     double drive_ = 0, bowForce_ = 0, bowVelocity_ = 0;

@@ -1160,6 +1160,7 @@ void realTimePathDoesNotAllocate() {
         membrane::SnareParams wires;
         wires.strands = 4 + 8 * round;
         drum.setSnares(wires);
+        drum.setShell(membrane::shellOf(round == 1 ? membrane::ShellMaterial::Brass : membrane::ShellMaterial::Maple, 0.004, 0.1));
         drum.bow(1.0, 0.3);
         drum.hitMallet(0.3, 0.1, 2.0);
         for (int n = 0; n < 2000; ++n) drum.step();
@@ -1435,6 +1436,90 @@ void snareFloatStaysStable() {
     check(finite && peak < 50.0f, "snares float hard hits stay bounded (peak m/s)", peak);
 }
 
+// Where near `guess` (within 3%) a signal is strongest: a fine Goertzel scan.
+double strongestNear(const std::vector<double>& x, double rate, double guess) {
+    double best = 0.0, at = guess;
+    for (double f = 0.97 * guess; f <= 1.03 * guess; f += guess * 2e-4) {
+        const double w = 2.0 * 3.141592653589793 * f / rate, c = 2.0 * std::cos(w);
+        double s1 = 0.0, s2 = 0.0;
+        for (double v : x) {
+            const double s0 = v + c * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        const double power = s1 * s1 + s2 * s2 - c * s1 * s2;
+        if (power > best) { best = power; at = f; }
+    }
+    return at;
+}
+
+// The shell rings on its own at its modes' frequencies, at any sample rate.
+void shellRingsAtItsModes() {
+    for (double rate : {48000.0, 96000.0}) {
+        auto p = smallDrum();
+        p.radius = 0.15;
+        p.sampleRate = rate;
+        Rig<double> rig(p);
+        auto shell = membrane::shellOf(membrane::ShellMaterial::Maple, 0.006, 0.14);
+        shell.loss = 0.0; // sharp peaks, close modes apart
+        rig.drum.setShell(shell);
+        rig.drum.setShellMics(0.3, 1.1);
+        rig.drum.hitMallet(0.9, 0.1, 3.0); // near the rim
+        for (int n = 0; n < static_cast<int>(0.05 * rate); ++n) rig.drum.step();
+        rig.drum.head().reset(); // the head silent: the shell rings on alone
+        std::vector<double> ring;
+        for (int n = 0; n < static_cast<int>(rate); ++n) {
+            rig.drum.step();
+            ring.push_back(rig.drum.shell().left());
+        }
+        double worst = 0.0;
+        for (auto [n, family] : {std::pair{2, 0}, {4, 0}, {3, 1}, {6, 1}}) {
+            const double f = rig.drum.shell().frequency(n, family);
+            worst = std::max(worst, std::fabs(strongestNear(ring, rate, f) / f - 1.0));
+        }
+        check(worst < 1e-3, rate > 50000 ? "shell rings at its modes at 96 kHz (worst relative error)"
+                                        : "shell rings at its modes (worst relative error)", worst);
+    }
+}
+
+// The shell listens to the head and doesn't touch it; a retuned head moves
+// its modes (radius^-2 for the ring-like ones).
+void shellLeavesTheHeadAlone() {
+    auto p = smallDrum();
+    Rig<double> plain(p), shelled(p);
+    shelled.drum.setShell(membrane::ShellParams{});
+    plain.drum.hitMallet(0.4, 0.1, 3.0);
+    shelled.drum.hitMallet(0.4, 0.1, 3.0);
+    double worst = 0.0, loudest = 0.0;
+    for (int n = 0; n < 20000; ++n) {
+        worst = std::max(worst, std::fabs(plain.drum.step() - shelled.drum.step()));
+        loudest = std::max(loudest, std::fabs(shelled.drum.shell().left()));
+    }
+    check(worst == 0.0 && loudest > 0.0, "the shell rings and leaves the head as it was (difference)", worst);
+    const double before = shelled.drum.shell().frequency(2, 0);
+    auto bigger = p;
+    bigger.radius = 0.12;
+    shelled.head.retune(bigger);
+    shelled.drum.headRetuned();
+    const double ratio = before / shelled.drum.shell().frequency(2, 0);
+    check(std::fabs(ratio / (1.2 * 1.2) - 1.0) < 1e-9, "a bigger head lowers the shell's ring modes as 1/R^2 (ratio)", ratio);
+}
+
+void shellFloatStaysStable() {
+    auto p = smallDrum();
+    Rig<float> rig(p);
+    rig.drum.setShell(membrane::shellOf(membrane::ShellMaterial::Steel, 0.001, 0.05)); // light, ringing, low
+    bool finite = true;
+    double peak = 0.0;
+    for (int n = 0; n < 96000; ++n) {
+        if (n % 24000 == 0) rig.drum.hitMallet(0.95, 0.0, 10.0);
+        rig.drum.step();
+        finite = finite && std::isfinite(rig.drum.shell().left()) && std::isfinite(rig.drum.shell().right());
+        peak = std::max(peak, std::fabs(rig.drum.shell().left()));
+    }
+    check(finite && peak < 10.0, "shell float hard hits stay bounded (peak m/s)", peak);
+}
+
 } // namespace
 
 int main() {
@@ -1486,6 +1571,9 @@ int main() {
     snareLossyEnergyNeverIncreases();
     snaresBuzz();
     snareFloatStaysStable();
+    shellRingsAtItsModes();
+    shellLeavesTheHeadAlone();
+    shellFloatStaysStable();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);
     return failures ? 1 : 0;
 }

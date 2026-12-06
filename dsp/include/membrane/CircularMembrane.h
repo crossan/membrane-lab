@@ -547,6 +547,30 @@ public:
         }
     }
 
+    // The head's pull on its rim, for what the rim holds up (the shell). Each
+    // link from a point inside to a clamped point outside carries the slope
+    // u / h across a width h, so a force of tension() * u along u. Calls
+    // f(idx, x, y, links) for every point inside with links to the rim: its
+    // index, where it is (units of the radius) and how many links. Allocates
+    // nothing.
+    template <typename F>
+    void forEachRimPoint(F&& f) const {
+        const double centre = 0.5 * static_cast<double>(n_ - 1);
+        auto inside = [&](std::size_t i, std::size_t j) { return i >= rowBegin_[j] && i < rowEnd_[j]; };
+        for (std::size_t j = 1; j + 1 < n_; ++j)
+            for (std::size_t i = rowBegin_[j]; i < rowEnd_[j]; ++i) {
+                const int links = !inside(i - 1, j) + !inside(i + 1, j) + !inside(i, j - 1) + !inside(i, j + 1);
+                if (links == 0) continue;
+                const double x = (static_cast<double>(i) - centre) * h_ / params_.radius;
+                const double y = (static_cast<double>(j) - centre) * h_ / params_.radius;
+                f(i + n_ * j, x, y, links);
+            }
+    }
+    // N/m: density * waveSpeed^2, the head's tension at rest.
+    double tension() const { return params_.density * params_.waveSpeed * params_.waveSpeed; }
+    // u[n] as endStep() left it, for reading points from forEachRimPoint().
+    const T* displacement() const { return u_.data(); }
+
     double timeStep() const { return k_; }
 
     // A place to listen on the head: grid indices and bilinear weights. Valid

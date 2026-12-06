@@ -58,6 +58,9 @@ void usage() {
         "  --snare-angle DEG  which way the wires run (default 0, along x)\n"
         "  --snare-t60 S      how long the wires ring on their own (default 0.3)\n"
         "  --snare-k K        stiffness of each touch, N/m (default 1e5)\n"
+        "  --body MATERIAL    a shell that rings: maple, birch, acrylic, brass or steel\n"
+        "  --body-thickness M its wall thickness (default 0.006); its height is --shell, or 0.05\n"
+        "  --body-mix G       how loud the shell is in the mix, 1 = 40 dB up (default 1)\n"
         "  --pickup X Y       pickup position, units of radius (default 0.3 0.2)\n"
         "  --seconds S        length (default 3)\n"
         "  --rate HZ          sample rate (default 48000)\n"
@@ -83,6 +86,9 @@ int main(int argc, char** argv) {
     bool bowing = false;
     double bowX = 0.0, bowY = 0.0, bowForce = 2.0, bowSpeed = 0.2, bowTime = -1.0;
     membrane::BowParams bowParams;
+    bool body = false;
+    membrane::ShellMaterial material = membrane::ShellMaterial::Maple;
+    double bodyThickness = 0.006, bodyMix = 1.0;
     bool snares = false;
     membrane::SnareParams wires;
 
@@ -124,6 +130,16 @@ int main(int argc, char** argv) {
         else if (k == "--bow-speed") { bowSpeed = std::atof(arg()); a += 1; }
         else if (k == "--bow-rod") { bowParams.rodMass = std::atof(arg()); a += 1; }
         else if (k == "--bow-time") { bowTime = std::atof(arg()); a += 1; }
+        else if (k == "--body") {
+            body = true;
+            const std::string m = arg();
+            material = m == "birch" ? membrane::ShellMaterial::Birch : m == "acrylic" ? membrane::ShellMaterial::Acrylic
+                     : m == "brass" ? membrane::ShellMaterial::Brass : m == "steel" ? membrane::ShellMaterial::Steel
+                                                                     : membrane::ShellMaterial::Maple;
+            a += 1;
+        }
+        else if (k == "--body-thickness") { bodyThickness = std::atof(arg()); a += 1; }
+        else if (k == "--body-mix") { bodyMix = std::atof(arg()); a += 1; }
         else if (k == "--snares") { snares = true; }
         else if (k == "--snare-press") { wires.press = std::atof(arg()); a += 1; }
         else if (k == "--snare-strands") { wires.strands = std::atoi(arg()); a += 1; }
@@ -154,6 +170,10 @@ int main(int argc, char** argv) {
     if (actuator) drum.setActuator(actX, actY, coil);
     if (bowing) drum.setBow(bowX, bowY, bowParams);
     if (snares) drum.setSnares(wires);
+    if (body) {
+        drum.setShell(membrane::shellOf(material, bodyThickness, shell > 0.0 ? shell : 0.05));
+        drum.setShellMics(std::atan2(py, px), std::atan2(py, px));
+    }
     if (malletSpeed > 0.0) {
         if (width > 0.0) mallet.width = width;
         drum.hitMallet(sx, sy, malletSpeed, mallet);
@@ -174,6 +194,7 @@ int main(int argc, char** argv) {
             drum.bow(bowForce * on, bowSpeed);
         }
         audio[n] = drum.step();
+        if (body) audio[n] += static_cast<float>(100.0 * bodyMix * drum.shell().left());
     }
     const auto t1 = std::chrono::steady_clock::now();
     const double elapsed = std::chrono::duration<double>(t1 - t0).count();
@@ -184,6 +205,11 @@ int main(int argc, char** argv) {
                 head.gridSize(), head.gridSize(), head.interiorPoints(), head.gridSpacing() * 1000.0,
                 head.courant());
     if (snares) std::printf("snares: %d touch points\n", drum.snares().touches());
+    if (body) {
+        std::printf("shell: %.2f kg, modes", drum.shell().mass());
+        for (int n = 2; n <= 6; ++n) std::printf(" %.0f/%.0f", drum.shell().frequency(n, 0), drum.shell().frequency(n, 1));
+        std::printf(" Hz ...\n");
+    }
     std::printf("ideal fundamental %.1f Hz\n", membrane::idealFundamental(p.radius, p.waveSpeed));
     std::printf("rendered %.2f s of audio in %.3f s (%.1fx real time, %.2f ns per point per sample)\n",
                 seconds, elapsed, seconds / elapsed, elapsed * 1e9 / updates);
