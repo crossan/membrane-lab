@@ -1157,6 +1157,9 @@ void realTimePathDoesNotAllocate() {
         drum.setActuator(0.1, -0.4);
         drum.drive(1.0);
         drum.setBow(-0.2 * round, 0.3);
+        membrane::SnareParams wires;
+        wires.strands = 4 + 8 * round;
+        drum.setSnares(wires);
         drum.bow(1.0, 0.3);
         drum.hitMallet(0.3, 0.1, 2.0);
         for (int n = 0; n < 2000; ++n) drum.step();
@@ -1286,6 +1289,136 @@ void resampleCarriesTheRing() {
     check(ratio > 0.7 && ratio < 1.1, "resample to a 3/4 grid keeps the energy (ratio)", ratio);
 }
 
+// Snare wires: lossless head and wires, energy conserved through the touches
+// leaving and landing, alone and with everything else on the head (stretch,
+// air, mallet over the wires, marble, actuator, bow).
+void snareEnergyIsConserved() {
+    for (int variant = 0; variant < 3; ++variant) {
+        auto p = smallDrum();
+        p.t60 = 0.0;
+        p.hfDamping = 0.0;
+        if (variant == 2) p.stretchModulus = membrane::kMylarStretchModulus;
+        Rig<double> rig(p);
+        membrane::SnareParams sp;
+        sp.t60 = 0.0;
+        sp.hfDamping = 0.0;
+        rig.drum.setSnares(sp);
+        if (variant >= 1) {
+            membrane::CavityParams c;
+            c.volume = 0.004;
+            c.portRadius = variant == 1 ? 0.0 : 0.01;
+            c.portQ = 0.0;
+            rig.drum.setCavity(c);
+            membrane::MarbleParams m;
+            m.settleTime = 0.0;
+            m.rollingLoss = 1e12;
+            rig.drum.setMarble(-0.4, 0.3, m);
+            membrane::ActuatorParams a;
+            a.q = 0.0;
+            a.settleTime = 0.0;
+            rig.drum.setActuator(0.4, -0.4, a);
+        }
+        rig.drum.hitMallet(0.05, 0.0, 4.0); // on the wires
+        rig.drum.step();
+        const double e0 = rig.drum.totalEnergy();
+        double worst = 0.0;
+        int apart = 0;
+        for (int n = 0; n < 20000; ++n) {
+            rig.drum.step();
+            worst = std::max(worst, std::fabs(rig.drum.totalEnergy() - e0) / e0);
+            apart = std::max(apart, rig.drum.snares().apart());
+        }
+        const char* name[] = {"snares lossless energy drift (relative)", "snares lossless drift, with air, marble, actuator",
+                              "snares lossless drift, with stretch and a port too"};
+        check(worst < 1e-9 && apart > 0, name[variant], worst);
+    }
+}
+
+void snareLossyEnergyNeverIncreases() {
+    auto p = smallDrum();
+    p.t60 = 0.8;
+    p.hfDamping = 0.002;
+    p.stretchModulus = membrane::kMylarStretchModulus;
+    Rig<double> rig(p);
+    membrane::CavityParams c;
+    c.volume = 0.004;
+    rig.drum.setCavity(c);
+    rig.drum.setSnares(membrane::SnareParams{});
+    rig.drum.hitMallet(-0.3, 0.0, 4.0);
+    rig.drum.step();
+    double prev = rig.drum.totalEnergy(), worstRise = 0.0;
+    const double e0 = prev;
+    for (int n = 0; n < 20000; ++n) {
+        rig.drum.step();
+        const double e = rig.drum.totalEnergy();
+        worstRise = std::max(worstRise, (e - prev) / e0);
+        prev = e;
+    }
+    check(worstRise <= 1e-12, "snares lossy energy never rises (worst rise)", worstRise);
+    const double drum = prev - rig.drum.malletEnergy(); // the mallet bounced off
+    check(drum < 1e-6 * e0, "and the drum falls silent (final / initial)", drum / e0);
+}
+
+// The buzz: how many touch-point landings a hit makes, and for how long.
+struct Buzz {
+    long landings = 0;
+    double last = 0; // s, the last landing
+};
+Buzz snareBuzz(double rate, double hit, double press) {
+    auto p = smallDrum();
+    p.radius = 0.17;
+    p.waveSpeed = 120.0;
+    p.sampleRate = rate;
+    Rig<double> rig(p);
+    membrane::SnareParams sp;
+    sp.press = press;
+    rig.drum.setSnares(sp);
+    rig.drum.hitMallet(0.3, 0.2, hit);
+    Buzz b;
+    int apart = 0;
+    for (int n = 0; n < static_cast<int>(rate); ++n) {
+        rig.drum.step();
+        const int now = rig.drum.snares().apart();
+        if (now < apart) { b.landings += apart - now; b.last = n / rate; }
+        apart = now;
+    }
+    return b;
+}
+
+void snaresBuzz() {
+    const Buzz hard = snareBuzz(48000.0, 3.0, 4.0), soft = snareBuzz(48000.0, 0.3, 4.0), tight = snareBuzz(48000.0, 3.0, 40.0);
+    const Buzz fine = snareBuzz(96000.0, 3.0, 4.0);
+    std::printf("      landings: hard %ld (to %.3f s), soft %ld (to %.3f s), tight %ld (to %.3f s), at 96 kHz %ld (to %.3f s)\n",
+                hard.landings, hard.last, soft.landings, soft.last, tight.landings, tight.last, fine.landings, fine.last);
+    check(hard.landings > 100 && hard.last > 0.05, "a hit makes the wires buzz (landings)", hard.landings);
+    check(soft.last < hard.last, "a soft hit buzzes for less time (s)", soft.last);
+    check(tight.last < hard.last, "pressed harder, they buzz for less time (s)", tight.last);
+    check(std::fabs(fine.last / hard.last - 1.0) < 0.3, "the buzz lasts about as long at 96 kHz (ratio)", fine.last / hard.last);
+}
+
+void snareFloatStaysStable() {
+    auto p = smallDrum();
+    p.stretchModulus = membrane::kMylarStretchModulus;
+    Rig<float> rig(p);
+    membrane::CavityParams c;
+    c.volume = 0.004;
+    rig.drum.setCavity(c);
+    membrane::SnareParams sp;
+    sp.strands = 24;
+    sp.width = 0.15;
+    sp.stiffness = 1e8;
+    rig.drum.setSnares(sp);
+    bool finite = true;
+    float peak = 0.0f;
+    for (int n = 0; n < 48000; ++n) {
+        if (n % 12000 == 0) rig.drum.hitMallet(0.02, 0.0, 10.0);
+        const float y = rig.drum.step();
+        finite = finite && std::isfinite(y);
+        peak = std::max(peak, std::fabs(y));
+    }
+    check(finite && peak < 50.0f, "snares float hard hits stay bounded (peak m/s)", peak);
+}
+
 } // namespace
 
 int main() {
@@ -1332,6 +1465,10 @@ int main() {
     bowSustainsATone();
     bowWithoutForceIsSilentAndHeldBowDamps();
     bowFloatStaysStable();
+    snareEnergyIsConserved();
+    snareLossyEnergyNeverIncreases();
+    snaresBuzz();
+    snareFloatStaysStable();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);
     return failures ? 1 : 0;
 }

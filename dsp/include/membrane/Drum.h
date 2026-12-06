@@ -64,12 +64,17 @@
 // energy-conserving form as the air, k ((z[n+1] + z[n-1]) / 2 - rest), so a
 // stiff suspension cannot make the scheme unstable; energy
 // k ((z[n] - rest)^2 + (z[n-1] - rest)^2) / 4.
+//
+// Snare wires (Snares) are strings pressed against the head at many points
+// at once, each a contact of its own; see Snares and Drum::solveWithSnares.
 
 #include "membrane/CircularMembrane.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
+#include <vector>
 
 namespace membrane {
 
@@ -799,6 +804,329 @@ private:
     bool on_ = false;
 };
 
+// Snare wires, for Drum::setSnares: strands of coiled wire stretched across
+// the head along parallel chords, pressed against it. Each strand is a string
+// (fixed at the rim, tension T, mass per metre mu, with loss) touching the
+// head at points along it. When the head moves away faster than the wires
+// can follow, they leave it and slap back: the buzz.
+//
+// The strainer presses the wires into the head with a force F0 at each touch
+// point, which in a real drum holds the head slightly bent. Here the drum is
+// modelled as motion about that bent shape, so at rest the head is flat and
+// the wires lie on it, and the touch is
+//   Psi(e) = Phi(e + e0) - Phi(e0) - F0 e,   Phi(x) = K/2 [x]_+^2,  F0 = K e0,
+// where e = u - w is how far the head has moved into the wire. Psi is K/2 e^2
+// while touching (e >= -e0) and a steady pull -F0 e once the head has pulled
+// away by more than e0: the wire's press, which the head no longer feels,
+// leaves the bent head's pull. Psi is convex with its least at e = 0, so it
+// takes the energy-conserving form of HertzContact,
+//   F = (Psi(e[n+1]) - Psi(e[n-1])) / (e[n+1] - e[n-1]),
+// solved in closed form (Psi is quadratic or linear on each side of -e0).
+//
+// Every touch point is one grid point of the head (no two share one), so a
+// step's touches are independent but for what couples them all at once (the
+// air, the stretch) and for the few patches (mallet, marble...) on top of
+// them: Drum solves them together.
+struct SnareParams {
+    int strands = 8;
+    double width = 0.07;          // m: the band of wires, across them
+    double offset = 0.0;          // the band's middle from the head's, across the wires, units of the radius
+    double angle = 0.0;           // rad: the wires run this way (0 = along x)
+    double press = 4.0;           // N: all the wires together, pressing on the head
+    double tension = 30.0;        // N, each strand
+    double linearDensity = 0.004; // kg/m, each strand
+    double t60 = 0.3;             // s: how long the wires ring on their own (0 = lossless)
+    double hfDamping = 1e-4;      // m^2/s, sigma1: the wires' high-frequency loss
+    double stiffness = 1e5;       // K, N/m: each touch point
+    double spacing = 0.01;        // m: touch points along a strand, at least this far apart
+};
+
+template <typename T>
+class Snares {
+public:
+    static constexpr int kMaxStrands = 24;
+    static constexpr int kMaxSegments = 64; // per strand: the touch points are the nodes between
+    static constexpr int kMaxTouches = kMaxStrands * (kMaxSegments - 1);
+
+    Snares()
+        : w_(kStride * kMaxStrands), w1_(kStride * kMaxStrands), w2_(kStride * kMaxStrands), scratch_(kStride),
+          idx_(kMaxTouches), node_(kMaxTouches), give_(kMaxTouches), e_(kMaxTouches), ePrev_(kMaxTouches),
+          free_(kMaxTouches), next_(kMaxTouches), force_(kMaxTouches) {}
+
+    // For heads up to maxSide points on a side; then nothing allocates.
+    void reserve(std::size_t maxSide) {
+        touchAt_.reserve(maxSide * maxSide);
+    }
+
+    // Lay the wires on the head, at rest.
+    void place(CircularMembrane<T>& head, const SnareParams& p) {
+        validate(p);
+        params_ = p;
+        if (!on_) { // from nothing: the wires at rest
+            for (auto* v : {&w_, &w1_, &w2_}) std::fill(v->begin(), v->end(), 0.0);
+            for (auto& s : strands_) s.segments = 0;
+            touches_ = 0;
+        }
+        on_ = true;
+        attach(head);
+    }
+    void remove() {
+        on_ = false;
+        touches_ = 0;
+        touchAt_.clear();
+    }
+    bool on() const { return on_; }
+    const SnareParams& params() const { return params_; }
+
+    // Onto another grid (or the same one retuned): lay the strands out again
+    // (a strand with a new number of segments keeps its shape) and read the
+    // head under them.
+    void attach(CircularMembrane<T>& head) {
+        if (!on_) return;
+        constexpr double ln1000 = 6.907755278982137;
+        k_ = head.timeStep();
+        const double radius = head.params().radius;
+        const double c2 = params_.tension / params_.linearDensity;
+        const double s0 = params_.t60 > 0 ? ln1000 / params_.t60 : 0.0;
+        const double s1 = params_.hfDamping;
+        const double hMin = std::sqrt(c2 * k_ * k_ + 4.0 * s1 * k_);
+        const double ux = std::cos(params_.angle), uy = std::sin(params_.angle); // along
+        const double vx = -uy, vy = ux;                                          // across
+        const int count = params_.strands;
+        for (int s = 0; s < kMaxStrands; ++s) {
+            Strand& st = strands_[s];
+            int segments = 0;
+            double half = 0;
+            if (s < count) {
+                const double across = params_.offset +
+                    (count > 1 ? (static_cast<double>(s) / (count - 1) - 0.5) * params_.width / radius : 0.0);
+                if (std::fabs(across) < 0.995) {
+                    half = std::sqrt(1.0 - across * across);
+                    const double length = 2.0 * half * radius;
+                    const double h = std::max({hMin, params_.spacing, length / kMaxSegments});
+                    segments = static_cast<int>(std::floor(length / h));
+                    if (segments < 2) segments = 0;
+                    st.across = across;
+                }
+            }
+            if (segments != st.segments) resample(s, st.segments, segments);
+            st.segments = segments;
+            st.half = half;
+            if (segments == 0) continue;
+            const double h = 2.0 * half * radius / segments;
+            const double denom = 1.0 + s0 * k_;
+            st.a = 2.0 / denom;
+            st.b = (1.0 - s0 * k_) / denom;
+            st.lam2 = c2 * k_ * k_ / (h * h) / denom;
+            st.sig = 2.0 * s1 * k_ / (h * h) / denom;
+            st.give = k_ * k_ / (params_.linearDensity * h * denom);
+            st.h = h;
+        }
+        // The touch points: one per node, one per head point.
+        const std::size_t points = head.gridSize() * head.gridSize();
+        touchAt_.assign(points, -1);
+        touches_ = 0;
+        for (int s = 0; s < count && s < kMaxStrands; ++s) {
+            const Strand& st = strands_[s];
+            for (int m = 1; m < st.segments; ++m) {
+                const double along = (2.0 * m / st.segments - 1.0) * st.half;
+                const double x = along * ux + st.across * vx, y = along * uy + st.across * vy;
+                const std::size_t p = head.pointNear(x, y);
+                if (p == CircularMembrane<T>::npos || touchAt_[p] >= 0) continue;
+                touchAt_[p] = touches_;
+                idx_[touches_] = p;
+                node_[touches_] = s * kStride + m;
+                give_[touches_] = st.give;
+                ++touches_;
+            }
+        }
+        const double each = touches_ > 0 ? params_.press / touches_ : 0.0;
+        press_ = each;
+        stiffness_ = params_.stiffness;
+        gap_ = each / stiffness_;
+        for (int t = 0; t < touches_; ++t) {
+            e_[t] = head.at(idx_[t], When::Now) - w_[node_[t]];
+            ePrev_[t] = head.at(idx_[t], When::Before) - w1_[node_[t]];
+            force_[t] = 0.0;
+        }
+    }
+
+    // Silence: the wires at rest on the head (at rest too).
+    void settle(CircularMembrane<T>& head) {
+        if (!on_) return;
+        for (auto* v : {&w_, &w1_, &w2_}) std::fill(v->begin(), v->end(), 0.0);
+        for (int t = 0; t < touches_; ++t) {
+            e_[t] = head.at(idx_[t], When::Now);
+            ePrev_[t] = head.at(idx_[t], When::Before);
+        }
+    }
+
+    int touches() const { return touches_; }
+
+    // After the head's beginStep(): the wires without the head, and each
+    // touch's e[n+1] if there were no force (free) and how much e[n+1] falls
+    // per newton (give, plus the head's).
+    void begin(const CircularMembrane<T>& head) {
+        for (int s = 0; s < params_.strands && s < kMaxStrands; ++s) {
+            const Strand& st = strands_[s];
+            if (st.segments == 0) continue;
+            const double* __restrict w = w_.data() + s * kStride;
+            const double* __restrict w1 = w1_.data() + s * kStride;
+            double* __restrict out = w2_.data() + s * kStride;
+            for (int m = 1; m < st.segments; ++m) {
+                const double lap = w[m - 1] - 2.0 * w[m] + w[m + 1];
+                const double lap1 = w1[m - 1] - 2.0 * w1[m] + w1[m + 1];
+                out[m] = st.a * w[m] - st.b * w1[m] + st.lam2 * lap + st.sig * (lap - lap1);
+            }
+        }
+        for (int t = 0; t < touches_; ++t) free_[t] = head.at(idx_[t], When::Next) - w2_[node_[t]];
+    }
+
+    // The energy-conserving force at a touch, for e[n+1] = free - compliance
+    // F (F > 0 presses the head back and the wire on), and e[n+1].
+    // `slope` is dF/dfree.
+    double solve(int t, double free, double compliance, double& eNext, double& slope) const {
+        const double K = stiffness_, F0 = press_, b = -gap_, y = ePrev_[t], C = compliance;
+        double x, a, dHdx;
+        if (y >= b) { // touching at n-1
+            a = 1.0 + 0.5 * C * K;
+            x = (free - 0.5 * C * K * y) / a;
+            if (x >= b) { eNext = x; slope = 0.5 * K / a; return 0.5 * K * (x + y); }
+            // Pulled away by n+1: the smaller root of
+            //   x^2 - (free + y + C F0) x + free y + C F0 b + C K/2 (b - y)(b + y) = 0.
+            const double B = -(free + y + C * F0);
+            x = std::min(root(1.0, B, free * y + C * F0 * b + 0.5 * C * K * (b - y) * (b + y), false), b);
+            dHdx = 2.0 * x + B;
+        } else { // apart at n-1
+            x = free + C * F0;
+            if (x < b) { eNext = x; slope = 0.0; return -F0; }
+            // Touching by n+1: the larger root of
+            //   (1 + C K/2) x^2 - (free + y) x + free y - C K/2 b^2 - C F0 (b - y) = 0.
+            a = 1.0 + 0.5 * C * K;
+            x = std::max(root(a, -(free + y), free * y - 0.5 * C * K * b * b - C * F0 * (b - y), true), b);
+            dHdx = 2.0 * a * x - (free + y);
+        }
+        eNext = x;
+        // dH/dfree = y - x, so dx/dfree = (x - y) / dH/dx.
+        const double dx = dHdx != 0.0 ? std::clamp((x - y) / dHdx, 0.0, 1.0) : 1.0;
+        slope = (1.0 - dx) / C;
+        return (free - x) / C;
+    }
+
+    // Push the head and the wires with the forces Drum solved, and advance.
+    void finish(CircularMembrane<T>& head) {
+        const double forceToU = head.forceToDisplacement();
+        for (int t = 0; t < touches_; ++t) {
+            const double f = force_[t];
+            head.pushAt(idx_[t], -f, forceToU);
+            w2_[node_[t]] += give_[t] * f;
+            ePrev_[t] = e_[t];
+            e_[t] = next_[t];
+        }
+        std::swap(w1_, w_);
+        std::swap(w_, w2_);
+    }
+
+    // Wires and touches, on the membrane's energy() time grid.
+    double energy() const {
+        if (!on_) return 0.0;
+        double sum = 0.0;
+        for (int s = 0; s < params_.strands && s < kMaxStrands; ++s) {
+            const Strand& st = strands_[s];
+            if (st.segments == 0) continue;
+            const double* w = w_.data() + s * kStride;
+            const double* w1 = w1_.data() + s * kStride;
+            double kinetic = 0.0, potential = 0.0;
+            for (int m = 1; m < st.segments; ++m) {
+                const double v = (w[m] - w1[m]) / k_;
+                kinetic += v * v;
+            }
+            for (int m = 0; m < st.segments; ++m) potential += (w[m + 1] - w[m]) * (w1[m + 1] - w1[m]);
+            sum += 0.5 * params_.linearDensity * st.h * kinetic + 0.5 * params_.tension / st.h * potential;
+        }
+        for (int t = 0; t < touches_; ++t) sum += 0.5 * (psi(e_[t]) + psi(ePrev_[t]));
+        return sum;
+    }
+
+    // How many touch points are off the head now.
+    int apart() const {
+        int n = 0;
+        for (int t = 0; t < touches_; ++t) n += e_[t] < -gap_;
+        return n;
+    }
+
+    // For Drum's solve.
+    std::size_t point(int t) const { return idx_[t]; }
+    int touchAt(std::size_t point) const { return point < touchAt_.size() ? touchAt_[point] : -1; }
+    double give(int t) const { return give_[t]; }
+    double& free(int t) { return free_[t]; }
+    double& force(int t) { return force_[t]; }
+    double& next(int t) { return next_[t]; }
+
+    // A strand's displacement, for tests and pictures: nodes 0..segments.
+    int segments(int strand) const { return strands_[strand].segments; }
+    double wire(int strand, int node) const { return w_[strand * kStride + node]; }
+
+private:
+    using When = typename CircularMembrane<T>::When;
+    static constexpr int kStride = kMaxSegments + 1;
+
+    struct Strand {
+        int segments = 0;
+        double half = 0, across = 0, h = 0;
+        double a = 0, b = 0, lam2 = 0, sig = 0, give = 0;
+    };
+
+    static void validate(const SnareParams& p) {
+        if (p.strands < 1 || p.strands > kMaxStrands || !(p.width >= 0) || !std::isfinite(p.offset) ||
+            !std::isfinite(p.angle) || !(p.press >= 0) || !(p.tension > 0) || !(p.linearDensity > 0) || !(p.t60 >= 0) ||
+            !(p.hfDamping >= 0) || !(p.stiffness > 0) || !(p.spacing >= 0))
+            throw std::invalid_argument("invalid snare parameters");
+    }
+
+    // Psi, above.
+    double psi(double e) const {
+        if (e >= -gap_) return 0.5 * stiffness_ * e * e;
+        return -0.5 * press_ * gap_ - press_ * e;
+    }
+
+    // A root of a x^2 + b x + c, the larger or the smaller (a > 0).
+    static double root(double a, double b, double c, bool larger) {
+        const double disc = std::max(0.0, b * b - 4.0 * a * c);
+        const double q = -0.5 * (b + std::copysign(std::sqrt(disc), b));
+        const double r1 = q / a, r2 = q != 0.0 ? c / q : r1;
+        return larger ? std::max(r1, r2) : std::min(r1, r2);
+    }
+
+    // A strand's shape onto a new number of segments, its ends fixed.
+    void resample(int s, int from, int to) {
+        for (auto* v : {&w_, &w1_}) {
+            double* w = v->data() + s * kStride;
+            if (from < 2 || to < 2) { std::fill(w, w + kStride, 0.0); continue; }
+            for (int m = 0; m <= from; ++m) scratch_[m] = w[m];
+            for (int m = 0; m <= to; ++m) {
+                const double x = static_cast<double>(m) * from / to;
+                const int i = std::min(static_cast<int>(x), from - 1);
+                const double f = x - i;
+                w[m] = (1.0 - f) * scratch_[i] + f * scratch_[i + 1];
+            }
+            std::fill(w + to + 1, w + kStride, 0.0);
+        }
+    }
+
+    SnareParams params_;
+    bool on_ = false;
+    double k_ = 0, press_ = 0, stiffness_ = 1, gap_ = 0;
+    Strand strands_[kMaxStrands];
+    std::vector<double> w_, w1_, w2_, scratch_; // wires at n, n-1, n+1 (m), strand s from s * kStride
+    // The touch points: the head's grid point and the wire's node, and this step's numbers.
+    int touches_ = 0;
+    std::vector<int> touchAt_; // grid point -> touch, or -1
+    std::vector<std::size_t> idx_;
+    std::vector<int> node_;
+    std::vector<double> give_, e_, ePrev_, free_, next_, force_;
+};
+
 // The air under the head, for Drum::setCavity.
 struct CavityParams {
     double volume = 0;          // m^3; 0 = no cavity (an open drum)
@@ -871,6 +1199,11 @@ public:
     double reach(const CircularMembrane<T>& head, const Patch& patch) const {
         return area_ * forceToU_ * head.crossW2(patch, whole_);
     }
+    // reach() for a single grid point.
+    double reachAt(const CircularMembrane<T>& head, std::size_t idx) const {
+        const double n = static_cast<double>(head.interiorPoints());
+        return area_ * forceToU_ * (1.0 / n - head.stretchCoupling() * head.lapAt(idx) * head.stretchReach(whole_));
+    }
     double gain() const { return gain_; }
     // p = K (V[n+1] + V[n-1]) / 2 with V[n+1] = free - compliance p, for the
     // head as it is now.
@@ -925,7 +1258,10 @@ private:
 template <typename T>
 class Drum {
 public:
-    explicit Drum(CircularMembrane<T>& head) : head_(&head) {}
+    explicit Drum(CircularMembrane<T>& head) : head_(&head) {
+        for (auto* v : {&touchA1_, &touchA2_, &touchC_, &touchBase_}) v->reserve(Snares<T>::kMaxTouches);
+        overlaps_.reserve(kMaxContacts * Snares<T>::kMaxTouches);
+    }
 
     // Buffers for heads up to maxSide points on a side. After this, and the
     // head's own reserve(), hits and steps allocate nothing.
@@ -934,6 +1270,7 @@ public:
         marble_.reserve(maxSide * maxSide);
         actuator_.reserve(maxSide * maxSide);
         bow_.reserve(maxSide * maxSide);
+        snares_.reserve(maxSide);
     }
 
     // Attach to another membrane, such as one with a new grid that has taken
@@ -946,6 +1283,7 @@ public:
         marble_.attach(head);
         actuator_.attach(head);
         bow_.attach(head);
+        snares_.attach(head);
     }
 
     // Air under the head (volume 0: none). Applies at once, to a ringing head too.
@@ -962,7 +1300,14 @@ public:
         marble_.attach(*head_);
         actuator_.attach(*head_);
         bow_.attach(*head_);
+        snares_.attach(*head_);
     }
+
+    // Snare wires under the head (see Snares), or new settings for them,
+    // keeping them as they move.
+    void setSnares(const SnareParams& s) { snares_.place(*head_, s); }
+    void removeSnares() { snares_.remove(); }
+    const Snares<T>& snares() const { return snares_; }
 
     // A voice-coil actuator mounted over x, y (units of the radius), or moved there.
     void setActuator(double x, double y, const ActuatorParams& a = ActuatorParams{}) { actuator_.place(*head_, x, y, a); }
@@ -1012,12 +1357,16 @@ public:
         if (actuator_.on()) { actuatorAt = n; c[n++] = actuator_.begin(*head_, drive_); }
         // A grid too coarse to have a point under the bow (one with no interior) has nothing to bow.
         if (bow_.on() && !bow_.patch().empty()) { bowAt = n; c[n++] = bow_.begin(*head_, bowForce_, bowVelocity_); }
+        const bool wires = snares_.on() && snares_.touches() > 0;
+        if (wires) snares_.begin(*head_);
         double force[kMaxContacts] = {}, next[kMaxContacts] = {};
-        if (n > 0) solveContacts(c, n, air, force, next);
+        if (wires) solveWithSnares(c, n, air, force, next);
+        else if (n > 0) solveContacts(c, n, air, force, next);
         if (malletAt >= 0) mallet_.finish(*head_, force[malletAt], next[malletAt]);
         if (marbleAt >= 0) marble_.finish(*head_, force[marbleAt], next[marbleAt]);
         if (actuatorAt >= 0) actuator_.finish(*head_, force[actuatorAt], next[actuatorAt]);
         if (bowAt >= 0) bow_.finish(*head_, force[bowAt], next[bowAt]);
+        if (wires) snares_.finish(*head_);
         if (air) cavity_.interact(*head_); // the pressure the solve assumed
         return head_->endStep();
     }
@@ -1030,12 +1379,13 @@ public:
         marble_.settle(*head_); // stays where it is, at rest
         actuator_.settle(*head_);
         bow_.settle();
+        snares_.settle(*head_);
     }
 
     // Membrane (its energy() is per unit density) plus mallet, in joules.
     double totalEnergy() const {
         return head_->params().density * head_->energy() + mallet_.energy() + cavity_.energy() + marble_.energy() +
-               actuator_.energy() + bow_.energy();
+               actuator_.energy() + bow_.energy() + snares_.energy();
     }
     double malletEnergy() const { return mallet_.energy(); }
     bool malletInContact() const { return mallet_.inContact(); }
@@ -1079,6 +1429,134 @@ private:
         }
     }
 
+    // solveContacts() with the snares' touch points too. A touch's force
+    // presses the head the other way (its compression is u - w, not z - u),
+    // and touches share no grid point, so the coupling between touches is
+    // only the air's and the stretch's (each a product, a_i g a_j), and
+    // between a touch and a patch also the patch's weight at the touch:
+    //   C_ij = s_i s_j (forceToU W_ij - g1 a1_i a1_j - g2 a2_i a2_j),
+    // s = 1 for a patch and -1 for a touch, a1 = lapAverage (the stretch),
+    // a2 = reach (the air). So with the patches' forces held, touch t's
+    //   e[n+1] = base_t + g1 a1_t P1 + g2 a2_t P2 - (give_t + forceToU) F_t,
+    // where P_r = sum over touches of a_r F: given P1 and P2 the touches
+    // are independent, and Newton finds the P that agrees with their forces,
+    // in a pass or two over them. The patches and the touches take turns.
+    void solveWithSnares(Contact<T>* c, int n, bool air, double* force, double* next) {
+        CircularMembrane<T>& head = *head_;
+        const double forceToU = head.forceToDisplacement();
+        const double g1 = forceToU * head.stretchCoupling(), g2 = air ? cavity_.gain() : 0.0;
+        const bool stretch = g1 != 0.0;
+        const double p0 = air ? cavity_.pressureNow(head) : 0.0;
+        // The patches, as solveContacts().
+        double a1[kMaxContacts] = {}, a2[kMaxContacts] = {}, C[kMaxContacts][kMaxContacts] = {};
+        for (int i = 0; i < n; ++i) {
+            if (air) {
+                a2[i] = cavity_.reach(head, *c[i].patch);
+                c[i].free += a2[i] * p0;
+            }
+            a1[i] = head.stretchReach(*c[i].patch);
+        }
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j)
+                C[i][j] = (i == j ? c[i].compliance : forceToU * head.crossW2(*c[i].patch, *c[j].patch)) - a2[i] * g2 * a2[j];
+        // The touches.
+        Snares<T>& sn = snares_;
+        const int m = sn.touches();
+        touchA1_.resize(m);
+        touchA2_.resize(m);
+        touchC_.resize(m);
+        touchBase_.resize(m);
+        for (int t = 0; t < m; ++t) {
+            const std::size_t p = sn.point(t);
+            const double r = air ? cavity_.reachAt(head, p) : 0.0;
+            touchA1_[t] = stretch ? head.lapAt(p) : 0.0;
+            touchA2_[t] = r;
+            sn.free(t) -= r * p0;
+            touchC_[t] = sn.give(t) + forceToU;
+            sn.force(t) = 0.0;
+        }
+        // Touches under a patch: (patch, touch, weight).
+        overlaps_.clear();
+        for (int i = 0; i < n; ++i) {
+            const auto& patch = *c[i].patch;
+            for (std::size_t l = 0; l < patch.idx.size(); ++l) {
+                const int t = sn.touchAt(patch.idx[l]);
+                if (t >= 0) overlaps_.push_back({i, t, patch.w[l]});
+            }
+        }
+        double S1 = 0.0, S2 = 0.0; // sum over touches of a1 F, a2 F
+        for (int round = 0; round < 50; ++round) {
+            // The patches, the touches held.
+            double change = 0.0, size = 0.0;
+            if (n > 0) {
+                double underTouches[kMaxContacts] = {};
+                for (const auto& o : overlaps_) underTouches[o.patch] += o.w * sn.force(o.touch);
+                for (int i = 0; i < n; ++i) {
+                    double free = c[i].free + forceToU * underTouches[i] - g1 * a1[i] * S1 - g2 * a2[i] * S2;
+                    for (int j = 0; j < n; ++j)
+                        if (j != i) free -= C[i][j] * force[j];
+                    const double f = c[i].felt ? c[i].felt->forceFor(free, C[i][i], next[i])
+                                               : c[i].friction->forceFor(free, C[i][i], next[i]);
+                    change = std::max(change, std::fabs(f - force[i]));
+                    size = std::max(size, std::fabs(f));
+                    force[i] = f;
+                }
+                // The touches were solved for patch forces this close to these.
+                if (round > 0 && change <= 1e-14 * size) break;
+            }
+            // The touches, the patches held.
+            double D1 = 0.0, D2 = 0.0; // sum over patches of a1 F, a2 F
+            for (int i = 0; i < n; ++i) {
+                D1 += a1[i] * force[i];
+                D2 += a2[i] * force[i];
+            }
+            for (int t = 0; t < m; ++t) touchBase_[t] = sn.free(t) - g1 * touchA1_[t] * D1 - g2 * touchA2_[t] * D2;
+            for (const auto& o : overlaps_) touchBase_[o.touch] += forceToU * o.w * force[o.patch];
+            solveTouches(g1, g2, S1, S2);
+            if (n == 0) break;
+        }
+    }
+
+    // The touches with the patches held: P1 and P2 by Newton, from the last
+    // ones. Leaves each touch's force and e[n+1], and their sums S.
+    void solveTouches(double g1, double g2, double& S1, double& S2) {
+        Snares<T>& sn = snares_;
+        const int m = sn.touches();
+        const double* a1 = touchA1_.data();
+        const double* a2 = touchA2_.data();
+        double P1 = S1, P2 = S2;
+        for (int iteration = 0; iteration < 50; ++iteration) {
+            double s1 = 0.0, s2 = 0.0, scale1 = 0.0, scale2 = 0.0, j11 = 0.0, j12 = 0.0, j22 = 0.0;
+            for (int t = 0; t < m; ++t) {
+                double slope;
+                const double f = sn.solve(t, touchBase_[t] + g1 * a1[t] * P1 + g2 * a2[t] * P2, touchC_[t], sn.next(t), slope);
+                sn.force(t) = f;
+                s1 += a1[t] * f;
+                s2 += a2[t] * f;
+                scale1 += std::fabs(a1[t] * f);
+                scale2 += std::fabs(a2[t] * f);
+                j11 += a1[t] * slope * a1[t];
+                j12 += a1[t] * slope * a2[t];
+                j22 += a2[t] * slope * a2[t];
+            }
+            S1 = s1;
+            S2 = s2;
+            const double r1 = P1 - s1, r2 = P2 - s2;
+            if (std::fabs(r1) <= 1e-14 * scale1 && std::fabs(r2) <= 1e-14 * scale2) break;
+            // J = I - [a1; a2] diag(slope) [g1 a1, g2 a2]; P -= J^-1 r.
+            const double A = 1.0 - j11 * g1, B = -j12 * g2, Cc = -j12 * g1, D = 1.0 - j22 * g2;
+            const double det = A * D - B * Cc;
+            if (!(det > 0.0)) { P1 = s1; P2 = s2; continue; } // can't happen; fall back to a plain step
+            P1 -= (D * r1 - B * r2) / det;
+            P2 -= (A * r2 - Cc * r1) / det;
+        }
+    }
+
+    struct Overlap {
+        int patch, touch;
+        double w;
+    };
+
     CircularMembrane<T>* head_;
     static constexpr int kMaxContacts = 4;
     Mallet<T> mallet_;
@@ -1086,6 +1564,9 @@ private:
     Actuator<T> actuator_;
     Bow<T> bow_;
     AirCavity<T> cavity_;
+    Snares<T> snares_;
+    std::vector<double> touchA1_, touchA2_, touchC_, touchBase_;
+    std::vector<Overlap> overlaps_;
     double drive_ = 0, bowForce_ = 0, bowVelocity_ = 0;
 };
 

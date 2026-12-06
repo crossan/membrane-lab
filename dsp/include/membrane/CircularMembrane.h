@@ -490,6 +490,61 @@ public:
         }
     }
 
+    // Single grid points, for objects that touch the head at many places at
+    // once (snare wires): each is a patch of one point with weight 1, without
+    // the Patch. `idx` is an interior point (pointNear()).
+
+    // The interior point nearest x, y (units of the radius), or npos when the
+    // drum has no point inside. Allocates nothing.
+    static constexpr std::size_t npos = static_cast<std::size_t>(-1);
+    std::size_t pointNear(double x, double y) const {
+        if (interior_ == 0) return npos;
+        const double centre = 0.5 * static_cast<double>(n_ - 1);
+        const double gx = centre + x * params_.radius / h_, gy = centre + y * params_.radius / h_;
+        const auto clampTo = [&](double g) {
+            return static_cast<long>(std::clamp(std::round(g), 1.0, static_cast<double>(n_ - 2)));
+        };
+        const long j = clampTo(gy), n = static_cast<long>(n_);
+        // The nearest row with points inside, then the nearest point in it.
+        for (long d = 0; d < n; ++d) {
+            for (long r : {j - d, j + d}) {
+                if (r < 1 || r + 1 >= n) continue;
+                const auto row = static_cast<std::size_t>(r);
+                if (rowBegin_[row] >= rowEnd_[row]) continue;
+                const std::size_t i = std::clamp(static_cast<std::size_t>(clampTo(gx)), rowBegin_[row], rowEnd_[row] - 1);
+                return i + n_ * row;
+            }
+        }
+        return npos;
+    }
+    // u[n] or u[n-1] at a point, as average() on its patch.
+    double at(std::size_t idx, When when) const {
+        const std::vector<T>& g = when == When::Now ? u_ : when == When::Before ? u1_ : u2_;
+        double a = static_cast<double>(g[idx]);
+        if (when == When::Next && stretchOn_) a += sav_.coeff * gamma_ * static_cast<double>(lapU_[idx]) + pendingEven_;
+        return a;
+    }
+    // lapAverage() of a point's patch: what the stretch couples it by (0 without stretch).
+    double lapAt(std::size_t idx) const { return stretchOn_ ? static_cast<double>(lapU_[idx]) : 0.0; }
+    // The stretch's coupling between patches: crossW2(a, b) = (sum wa wb) -
+    // stretchCoupling() lapAverage(a) lapAverage(b), 0 without stretch.
+    double stretchCoupling() const {
+        return stretchOn_ ? 0.25 * sav_.c * h_ * h_ * gamma_ * gamma_ / sav_.d : 0.0;
+    }
+    // lapAverage() of a patch, 0 without stretch.
+    double stretchReach(const Patch& s) const { return stretchOn_ ? lapAverage(s) : 0.0; }
+    // push() on a point.
+    void pushAt(std::size_t idx, double force, double forceToU) {
+        u2_[idx] += static_cast<T>(forceToU * force);
+        nextSum_ += forceToU * force;
+        if (stretchOn_) {
+            const double dg = h_ * h_ * gamma_ * forceToU * force * static_cast<double>(lapU_[idx]);
+            const double dc = -0.25 * sav_.c * dg / sav_.d;
+            sav_.coeff += dc;
+            sav_.gNext += dg + dc * sav_.gg;
+        }
+    }
+
     double timeStep() const { return k_; }
 
     // A place to listen on the head: grid indices and bilinear weights. Valid

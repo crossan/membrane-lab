@@ -50,6 +50,14 @@ void usage() {
         "  --bow-speed V      how fast it moves, m/s (default 0.2)\n"
         "  --bow-rod KG       the rod it rubs, fixed to the head (default 0.005; 0 = bare head)\n"
         "  --bow-time S       bow for S seconds, then lift it (default: throughout)\n"
+        "  --snares           snare wires across the head\n"
+        "  --snare-press N    how hard all the wires press on the head (default 4)\n"
+        "  --snare-strands N  how many wires (default 8)\n"
+        "  --snare-width M    the band of wires, across (default 0.07)\n"
+        "  --snare-tension N  each wire's tension (default 30)\n"
+        "  --snare-angle DEG  which way the wires run (default 0, along x)\n"
+        "  --snare-t60 S      how long the wires ring on their own (default 0.3)\n"
+        "  --snare-k K        stiffness of each touch, N/m (default 1e5)\n"
         "  --pickup X Y       pickup position, units of radius (default 0.3 0.2)\n"
         "  --seconds S        length (default 3)\n"
         "  --rate HZ          sample rate (default 48000)\n"
@@ -75,6 +83,8 @@ int main(int argc, char** argv) {
     bool bowing = false;
     double bowX = 0.0, bowY = 0.0, bowForce = 2.0, bowSpeed = 0.2, bowTime = -1.0;
     membrane::BowParams bowParams;
+    bool snares = false;
+    membrane::SnareParams wires;
 
     for (int a = 1; a < argc; ++a) {
         auto arg = [&](int ahead = 1) -> const char* {
@@ -114,6 +124,14 @@ int main(int argc, char** argv) {
         else if (k == "--bow-speed") { bowSpeed = std::atof(arg()); a += 1; }
         else if (k == "--bow-rod") { bowParams.rodMass = std::atof(arg()); a += 1; }
         else if (k == "--bow-time") { bowTime = std::atof(arg()); a += 1; }
+        else if (k == "--snares") { snares = true; }
+        else if (k == "--snare-press") { wires.press = std::atof(arg()); a += 1; }
+        else if (k == "--snare-strands") { wires.strands = std::atoi(arg()); a += 1; }
+        else if (k == "--snare-width") { wires.width = std::atof(arg()); a += 1; }
+        else if (k == "--snare-tension") { wires.tension = std::atof(arg()); a += 1; }
+        else if (k == "--snare-angle") { wires.angle = std::atof(arg()) * 3.141592653589793 / 180.0; a += 1; }
+        else if (k == "--snare-t60") { wires.t60 = std::atof(arg()); a += 1; }
+        else if (k == "--snare-k") { wires.stiffness = std::atof(arg()); a += 1; }
         else if (k == "--shell") { shell = std::atof(arg()); a += 1; }
         else if (k == "--port") { port = std::atof(arg()); a += 1; }
         else if (k == "--density") { p.density = std::atof(arg()); a += 1; }
@@ -135,6 +153,7 @@ int main(int argc, char** argv) {
     if (marble) drum.setMarble(marbleX, marbleY, ball);
     if (actuator) drum.setActuator(actX, actY, coil);
     if (bowing) drum.setBow(bowX, bowY, bowParams);
+    if (snares) drum.setSnares(wires);
     if (malletSpeed > 0.0) {
         if (width > 0.0) mallet.width = width;
         drum.hitMallet(sx, sy, malletSpeed, mallet);
@@ -164,6 +183,7 @@ int main(int argc, char** argv) {
     std::printf("grid %zu x %zu, %zu points inside the drum, h = %.2f mm, Courant %.4f\n",
                 head.gridSize(), head.gridSize(), head.interiorPoints(), head.gridSpacing() * 1000.0,
                 head.courant());
+    if (snares) std::printf("snares: %d touch points\n", drum.snares().touches());
     std::printf("ideal fundamental %.1f Hz\n", membrane::idealFundamental(p.radius, p.waveSpeed));
     std::printf("rendered %.2f s of audio in %.3f s (%.1fx real time, %.2f ns per point per sample)\n",
                 seconds, elapsed, seconds / elapsed, elapsed * 1e9 / updates);
