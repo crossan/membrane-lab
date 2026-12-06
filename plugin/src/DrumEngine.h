@@ -85,6 +85,9 @@ enum ParamId : uint32_t {
     kSnareDecay = 43,
     kSnarePos = 44,
     kSnareAngle = 45,
+    kShellMic = 46,
+    kShellMaterial = 47,
+    kShellThickness = 48,
     kParamCount
 };
 
@@ -172,6 +175,11 @@ inline constexpr ParamSpec kParams[kParamCount] = {
     {kSnareDecay, "Wire Decay", "Snares", 0.05, 2.0, 0.3, Applies::Live},        // s, the wires ringing on their own
     {kSnarePos, "Snare Position", "Snares", -0.8, 0.8, 0.0, Applies::Live},      // the band's middle from the centre, across it
     {kSnareAngle, "Snare Angle", "Snares", 0.0, 180.0, 90.0, Applies::Live},    // degrees from the strike line, the way they run
+    // The shell ringing, rung by the head's pull on its rim (see ModalShell). Shell Mic is how
+    // loud it is in the mix; 0 = no shell, and no CPU. Its height is Shell Depth's, or a 5 cm hoop.
+    {kShellMic, "Shell Mic", "Shell", 0.0, 100.0, 0.0, Applies::Live},           // %
+    {kShellMaterial, "Shell Material", "Shell", 0.0, 4.0, 0.0, Applies::Live},   // Maple, Birch, Acrylic, Brass, Steel
+    {kShellThickness, "Shell Thickness", "Shell", 1.0, 15.0, 6.0, Applies::Live}, // mm, the wall
 };
 
 // Decay's stored value to the head's time to fall by 60 dB, s; see kParams.
@@ -204,6 +212,7 @@ public:
         applyActuator(true);
         applyBow(true);
         applySnares();
+        applyShell();
         bowEase_ = 1.0 - std::exp(-1.0 / (kBowEaseTime * sampleRate_));
         bowForce_ = bowSpeed_ = 0.0;
         limitGain_ = 1.0f;
@@ -225,7 +234,7 @@ public:
     void setParam(uint32_t id, double value) {
         if (id >= kParamCount) return;
         value = std::clamp(value, kParams[id].min, kParams[id].max);
-        if (id == kRootKey || id == kBendRange || id == kExciter || id == kSnareStrands)
+        if (id == kRootKey || id == kBendRange || id == kExciter || id == kSnareStrands || id == kShellMaterial)
             value = std::round(value); // whole semitones, choices, wires
         if (values_[id] == value) return;
         values_[id] = value;
@@ -234,7 +243,10 @@ public:
         case kDecay: live().setT60(decaySeconds(value)); break;
         case kPickup:
         case kPickupAngle:
-        case kPickupSpread: applyPickup(); break;
+        case kPickupSpread:
+            applyPickup();
+            applyShellMics();
+            break;
         case kSize:
         case kTension:
         case kHfDamping:
@@ -245,6 +257,7 @@ public:
         case kShellDepth: // the cavity is in the CPU budget: the grid may change too
             updateGrid(false);
             applyCavity();
+            applyShell();
             break;
         case kPortSize: applyCavity(); break;
         case kMarbleMass:
@@ -272,6 +285,11 @@ public:
         case kSnareDecay:
         case kSnarePos:
         case kSnareAngle: applySnares(); break;
+        case kShellMic: // on or off; otherwise read as each block renders
+            if ((value > 0.0) != scene_->shell().on()) applyShell();
+            break;
+        case kShellMaterial:
+        case kShellThickness: applyShell(); break;
         case kKeyTrack:
         case kSizeTrack:
         case kRootKey: // retune at once, no glide: a setting, not a note
@@ -432,14 +450,22 @@ public:
             const double headArea = 3.141592653589793 * radius() * radius();
             const float portGain = static_cast<float>(values_[kPortMic] * 1e-2 * air.portArea() / headArea);
             const bool port = portGain > 0.0f && air.on();
+            const auto& shell = scene_->shell();
+            const float shellGain = static_cast<float>(values_[kShellMic] * 1e-2 * kShellScale);
+            const bool body = shell.on();
             const double force = values_[kActDrive];
             for (uint32_t n = done; n < end; ++n) {
                 if (driven) scene_->drive(force * side(sideLeft, sideRight, n));
                 if (bowed) easeBow(bowTarget, speedTarget);
                 const float head = scene_->step();
                 const float mic = port ? portGain * static_cast<float>(air.portVelocity()) : 0.0f; // the same frame
-                float l = (head + mic) * gain;
-                float r = (drum.velocityAt(right_) + mic) * gain;
+                float l = head + mic, r = drum.velocityAt(right_) + mic;
+                if (body) {
+                    l += shellGain * static_cast<float>(shell.left());
+                    r += shellGain * static_cast<float>(shell.right());
+                }
+                l *= gain;
+                r *= gain;
                 const float level = std::max(std::fabs(l), std::fabs(r));
                 if (!std::isfinite(level)) { // a fault, not a sound: never let it out
                     l = r = 0.0f;
@@ -731,6 +757,25 @@ private:
         scene_->setSnares(s);
     }
 
+    // The shell from its settings, or none when Shell Mic is 0. A shell
+    // already on keeps ringing.
+    void applyShell() {
+        if (values_[kShellMic] <= 0.0) {
+            scene_->removeShell();
+            return;
+        }
+        const auto material = static_cast<ShellMaterial>(std::clamp(static_cast<int>(std::lround(values_[kShellMaterial])), 0, 4));
+        const double height = std::max(values_[kShellDepth] * 1e-2, kHoopHeight);
+        scene_->setShell(shellOf(material, values_[kShellThickness] * 1e-3, height));
+        applyShellMics();
+    }
+
+    // The shell's mics at the pickups' angles, outside the wall.
+    void applyShellMics() {
+        const double half = 0.5 * values_[kPickupSpread];
+        scene_->setShellMics((values_[kPickupAngle] - half) * kDegree, (values_[kPickupAngle] + half) * kDegree);
+    }
+
     // Put the marble where Marble Position and Angle say, or take it away.
     void applyMarble() {
         if (values_[kMarbleMass] <= 0.0) {
@@ -768,6 +813,11 @@ private:
     }
 
     static constexpr uint32_t kGlideChunk = 32;
+    // Shell Mic at 100%: a 14 cm maple shell under the default head comes
+    // out about 10 dB under the head, the 5 cm hoop about 4 dB over it.
+    // Lighter shells move more and are louder; metal ones are quieter.
+    static constexpr double kShellScale = 32.0;
+    static constexpr double kHoopHeight = 0.05; // m, the shell with no Shell Depth: a hoop
     static constexpr int kMaxHeld = 16;
     static constexpr double kBowEaseTime = 0.005; // s, time constant: settled in about 20 ms
     static constexpr float kQuiet = 1e-6f; // -120 dBFS

@@ -68,6 +68,18 @@ inline ShellParams shellOf(ShellMaterial m, double thickness, double height) {
     return p;
 }
 
+// A mode's frequency (Hz) for a shell of this radius (m): order n >= 2,
+// family 0 Rayleigh's, 1 Love's (see above).
+inline double shellModeFrequency(const ShellParams& p, double radius, int n, int family) {
+    constexpr double pi = 3.141592653589793;
+    const double c = std::sqrt(p.youngsModulus / (p.density * (1.0 - p.poisson * p.poisson)));
+    const double ring = c * p.thickness / (2.0 * pi * radius * radius * std::sqrt(12.0));
+    const double nn = n;
+    const double rayleigh = ring * nn * (nn * nn - 1.0) / std::sqrt(nn * nn + 1.0);
+    if (family == 0) return rayleigh;
+    return rayleigh * std::sqrt(1.0 + 24.0 * (1.0 - p.poisson) * radius * radius / (nn * nn * p.height * p.height));
+}
+
 template <typename T>
 class ModalShell {
 public:
@@ -225,16 +237,11 @@ private:
         radius_ = radius;
         rate_ = 1.0 / k;
         const ShellParams& p = params_;
-        const double c = std::sqrt(p.youngsModulus / (p.density * (1.0 - p.poisson * p.poisson)));
-        const double ring = c * p.thickness / (2.0 * pi * radius * radius * std::sqrt(12.0));
         const double modalMass = 0.5 * mass();
         for (int o = 0; o < kOrders; ++o) {
-            const double n = o + 2;
-            const double rayleigh = ring * n * (n * n - 1.0) / std::sqrt(n * n + 1.0);
-            const double love = rayleigh * std::sqrt(1.0 + 24.0 * (1.0 - p.poisson) * radius * radius / (n * n * p.height * p.height));
             const double share[2] = {0.5, 1.0};
             for (int fam = 0; fam < 2; ++fam) {
-                const double f = fam == 0 ? rayleigh : love;
+                const double f = shellModeFrequency(p, radius, o + 2, fam);
                 const bool on = f < 0.45 * rate_;
                 frequency_[o][fam] = on ? f : 0.0;
                 // x'' + 2 sigma x' + w^2 x = F / m, sigma = pi f loss; exact steps.

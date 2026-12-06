@@ -917,6 +917,39 @@ void snaresInTheDrum() {
     check(!e.scene()->snares().on(), "Snare Press 0 takes them away", 0);
 }
 
+// Shell Mic puts the shell in the mix; 0 takes it out. Its sound is the
+// difference from the same hit without it: there, and not swamping the head.
+void shellInTheDrum() {
+    DrumEngine plain, shelled;
+    plain.activate(48000.0);
+    shelled.activate(48000.0);
+    check(!shelled.scene()->shell().on(), "no shell by default", 0);
+    shelled.setParam(membrane::kShellMaterial, 2.6);
+    check(shelled.param(membrane::kShellMaterial) == 3.0, "Shell Material is a choice", shelled.param(membrane::kShellMaterial));
+    shelled.setParam(membrane::kShellMaterial, 0.0);
+    shelled.setParam(membrane::kShellMic, 100.0);
+    check(shelled.scene()->shell().on(), "Shell Mic puts it on", 0);
+    plain.noteOn(0.8);
+    shelled.noteOn(0.8);
+    const auto a = renderSeconds(plain, 0.5), b = renderSeconds(shelled, 0.5);
+    std::vector<float> diff(a.size());
+    for (std::size_t n = 0; n < a.size(); ++n) diff[n] = b[n] - a[n];
+    const double ratio = rms(diff, 0, diff.size()) / rms(a, 0, a.size());
+    std::printf("      shell at 100%%: %.1f dB against the head\n", 20.0 * std::log10(ratio));
+    check(ratio > 0.03 && ratio < 2.0, "the shell is heard at 100% (rms ratio to the head)", ratio);
+    // Changed while ringing: material, depth, a new grid, the pickups.
+    shelled.noteOn(0.8);
+    shelled.setParam(membrane::kShellMaterial, 4.0);
+    shelled.setParam(membrane::kShellDepth, 30.0);
+    shelled.setParam(membrane::kSize, 40.0);
+    shelled.setParam(membrane::kPickupAngle, 20.0);
+    const auto after = renderSeconds(shelled, 0.3);
+    check(shelled.scene()->shell().on() && std::isfinite(peakOf(after)) && peakOf(after) < 1.0, "it stays on through changes, finite",
+          peakOf(after));
+    shelled.setParam(membrane::kShellMic, 0.0);
+    check(!shelled.scene()->shell().on(), "Shell Mic 0 takes it away", 0);
+}
+
 // A hand on the bow marker plays the bow with no note: Bow Force, at the
 // hand's speed; letting go lifts it.
 void handBowPlays() {
@@ -957,6 +990,7 @@ int main() {
     anySampleRate();
     snaresInTheDrum();
     handBowPlays();
+    shellInTheDrum();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);
     return failures ? 1 : 0;
 }

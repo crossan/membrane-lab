@@ -101,6 +101,8 @@ const char* unitOf(uint32_t id) {
     case kSnareWidth: return "cm";
     case kSnareDecay: return "s";
     case kSnareAngle: return "deg";
+    case kShellMic: return "%";
+    case kShellThickness: return "mm";
     case kGlide: return "ms";
     case kBendRange: return "st";
     default: return "";
@@ -108,6 +110,7 @@ const char* unitOf(uint32_t id) {
 }
 
 const char* const kExciterNames[3] = {"Mallet", "Bow", "Mallet + Bow"};
+const char* const kMaterialNames[5] = {"Maple", "Birch", "Acrylic", "Brass", "Steel"};
 
 } // namespace
 
@@ -295,8 +298,9 @@ bool MembranePlugin::paramsInfo(uint32_t index, clap_param_info* info) const noe
     std::memset(info, 0, sizeof(*info));
     info->id = s.id;
     info->flags = CLAP_PARAM_IS_AUTOMATABLE;
-    if (index == kRootKey || index == kBendRange || index == kExciter || index == kSnareStrands) info->flags |= CLAP_PARAM_IS_STEPPED; // whole notes, choices
-    if (index == kExciter) info->flags |= CLAP_PARAM_IS_ENUM;
+    if (index == kRootKey || index == kBendRange || index == kExciter || index == kSnareStrands || index == kShellMaterial)
+        info->flags |= CLAP_PARAM_IS_STEPPED; // whole notes, choices
+    if (index == kExciter || index == kShellMaterial) info->flags |= CLAP_PARAM_IS_ENUM;
     info->cookie = nullptr;
     std::snprintf(info->name, sizeof(info->name), "%s", s.name);
     std::snprintf(info->module, sizeof(info->module), "%s", s.module);
@@ -341,6 +345,16 @@ bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, 
         break;
     case kExciter:
         std::snprintf(display, size, "%s", kExciterNames[std::clamp(static_cast<int>(std::lround(value)), 0, 2)]);
+        break;
+    case kShellMaterial:
+        std::snprintf(display, size, "%s", kMaterialNames[std::clamp(static_cast<int>(std::lround(value)), 0, 4)]);
+        break;
+    case kShellMic:
+        if (value <= 0.0) std::snprintf(display, size, "off");
+        else std::snprintf(display, size, "%.0f%%", value);
+        break;
+    case kShellThickness:
+        std::snprintf(display, size, "%.3g mm", value);
         break;
     case kBowRod:
         if (value <= 0.0) std::snprintf(display, size, "bare head");
@@ -410,7 +424,7 @@ bool MembranePlugin::paramsTextToValue(clap_id id, const char* display, double* 
     if ((id == kShellDepth && std::strncmp(display, "open", 4) == 0) ||
         (id == kPortSize && std::strncmp(display, "sealed", 6) == 0) ||
         ((id == kMarbleMass || id == kActDrive) && std::strncmp(display, "none", 4) == 0) ||
-        (id == kBowRod && std::strncmp(display, "bare", 4) == 0) || (id == kSnarePress && std::strncmp(display, "off", 3) == 0)) {
+        (id == kBowRod && std::strncmp(display, "bare", 4) == 0) || ((id == kSnarePress || id == kShellMic) && std::strncmp(display, "off", 3) == 0)) {
         *value = 0.0;
         return true;
     }
@@ -421,6 +435,12 @@ bool MembranePlugin::paramsTextToValue(clap_id id, const char* display, double* 
                 return true;
             }
     }
+    if (id == kShellMaterial)
+        for (int i = 0; i < 5; ++i)
+            if (strncasecmp(display, kMaterialNames[i], std::strlen(kMaterialNames[i])) == 0) {
+                *value = i;
+                return true;
+            }
     double v = std::strtod(display, &end);
     if (end == display) return false;
     if (id == kHardness) v = v > 0 ? std::log10(v) : kParams[id].min;

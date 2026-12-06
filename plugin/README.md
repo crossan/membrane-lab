@@ -94,6 +94,9 @@ it for each package, so reports name the build.
 | Wire Decay | 0.05–2 s | 0.3 s | at once |
 | Snare Position | −80% to 80% of the radius, across the wires | 0% | at once (moves them) |
 | Snare Angle | 0–180° from the strike line | 90° | at once (turns them) |
+| Shell Mic | 0 (off) – 100%, the shell in the mix | 0 | at once (puts it on or takes it off) |
+| Shell Material | Maple, Birch, Acrylic, Brass, Steel | Maple | at once, keeps ringing |
+| Shell Thickness | 1–15 mm | 6 mm | at once, keeps ringing |
 
 Decay is stored as twice its time to fall by 60 dB, and shown as the true
 time: up to 0.4.0 the head's loss was set as if Decay were twice what it

@@ -7,23 +7,21 @@ about anything that sounds wrong, crashes, or is confusing.
 
 ## New in this version
 
-- **Snares.** Snare wires across the head, which buzz when a hit throws
-  them off. Raise **Snare Press** (in the new Snares panel, on the right)
-  to put them on: light for a loose sizzle, firm for a short, crisp buzz.
-  On the head they are drawn as lines that light up as they buzz; drag
-  **S** to move them across and **↻** to turn them. See "Snares" and the
-  Snares appendix in the manual.
-- **Bow with the mouse**, as you asked: with Exciter on Bow, hold the bow's
-  marker (B) on the head and move it. It bows as fast as you move it, no
-  note needed.
-- **The head now moves in Logic** too, not only in Bitwig. Logic never told
-  Membrane its window was showing, so the head stayed still.
+- **The drum's shell rings.** The head's pull on the rim shakes the shell,
+  which rings at its own pitches: a woody knock from maple or birch, a
+  metallic shimmer from brass or steel. Raise **Shell Mic** (in Pickups) to
+  hear it, then choose its **Material** and **Thickness** in the new Shell
+  panel, which also shows the notes it rings at. See "Shell" and the Shell
+  appendix in the manual.
+- **A bigger window**, with a bigger head to watch, and room for the Shell
+  panel.
 - **Decay now tells the truth.** The head fell by 60 dB in half the time
   Decay showed. It still sounds exactly the same, saved projects included,
   but Decay now shows the real time: half the number it showed before.
 
-Version 0.3.0 brought the window, and 0.2.0 the bow, Size Tracking and the
-safety limiter; the manual covers them.
+Version 0.4.0 brought the snares, bowing with the mouse and the moving head
+in Logic; 0.3.0 the window; 0.2.0 the bow, Size Tracking and the safety
+limiter. The manual covers them all.
 
 If you installed an earlier version, follow "Updating" below.
 

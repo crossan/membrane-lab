@@ -33,8 +33,10 @@ The window is laid out the way sound moves through the drum:
   marble on a tilted drum shows where it has rolled. Beside it are the head's
   size, tension and pitch now, which notes and tracking change. Below it
   are the Head, Pitch, and Body and marble controls.
-- **Right, the output** (teal): the pickups, the port mic, the snares,
-  Output Gain, meters, and a light that shows when the safety limiter acts.
+- **Right, the output** (teal): the pickups and the port and shell mics,
+  the snares, the shell (with the notes it rings at for the head's size
+  now), Output Gain, meters, and a light that shows when the safety limiter
+  acts.
 
 Every value is shown in its unit (centimetres, metres per second, grams,
 milliseconds). **Knobs:** drag up or down (hold Shift for fine changes),
@@ -143,6 +145,20 @@ Pitch appendix.
 
 See the Body appendix.
 
+### Shell
+
+| Parameter | Range | Default | What it does |
+| --- | --- | --- | --- |
+| Shell Mic | off, or up to 100% | off | Puts the shell in the mix: the head's pull on the rim makes the shell ring, and this is how loud it is. Raise it above 0 to have a shell at all. |
+| Shell Material | Maple, Birch, Acrylic, Brass, Steel | Maple | Wood gives a short, warm body; acrylic a duller, shorter one; brass and steel ring on, like a bell. |
+| Shell Thickness | 1–15 mm | 6 mm | The wall. Thicker shells ring higher. |
+
+The shell is as deep as Shell Depth; with the drum open it is a 5 cm hoop.
+Its rings follow the head's size: bigger drums, lower rings. The Shell card
+shows the lowest ones. Light shells (a hoop, acrylic, a big drum) move more
+and come out louder than heavy or metal ones. The shell listens where the
+pickups are: left and right at their angles. See the Shell appendix.
+
 ### Marble
 
 | Parameter | Range | Default | What it does |
@@ -241,7 +257,7 @@ use too:
 - Stiffness and Stretch each roughly double the cost of each point. The
   budget takes that into account and uses fewer points.
 - Snares add about a third to two thirds again, more with more strands.
-  The budget doesn't count them.
+  The shell adds about a tenth. The budget doesn't count either.
 - Lower the budget if you run many instances; raise it for the most
   detailed sound from big drums.
 
@@ -305,6 +321,12 @@ second, so idle instances cost almost nothing.
   **Choked:** Snare Press 20 N.
 - **Rattling tom:** Size 25 cm, Tension 80 m/s, Snare Press 1 N, Snare
   Width 3 cm, Snare Position 60%: a few wires near the edge.
+- **Wooden tom:** Size 18 cm, Tension 90 m/s, Shell Depth 16 cm, Shell Mic
+  60%, Shell Material Maple.
+- **Brass snare:** the snare drum above with Shell Mic 40%, Shell Material
+  Brass, Shell Thickness 1.5 mm: a metallic ring under the buzz.
+- **Bell drum:** Shell Mic 100%, Shell Material Steel, Shell Thickness 3 mm,
+  Shell Depth 30 cm, Decay 0.3 s: the head is short, the shell rings on.
 
 ## Appendices
 
@@ -317,3 +339,4 @@ These explain the more unusual parts in more depth:
 - [The actuator](appendix-actuator.md)
 - [The bow](appendix-bow.md)
 - [The snares](appendix-snares.md)
+- [The shell](appendix-shell.md)

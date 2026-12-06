@@ -150,7 +150,7 @@ int main(int argc, char** argv) {
         // Drag the Decay knob (Head card, third of six) up by 40 points.
         produced.events.clear();
         flushRequested = false;
-        const NSPoint knob = NSMakePoint(376 + 12 + (508 - 24) / 6.0 * 2.5, 380 + 34 + 21); // view coordinates, y down
+        const NSPoint knob = NSMakePoint(376 + 12 + (588 - 24) / 6.0 * 2.5, 430 + 34 + 21); // view coordinates, y down
         auto mouse = [&](NSEventType type, CGFloat dy) {
             const NSPoint p = NSMakePoint(knob.x, h - (knob.y - dy)); // window coordinates, y up
             NSEvent* e = [NSEvent mouseEventWithType:type location:p modifierFlags:0 timestamp:0 windowNumber:window.windowNumber
@@ -203,10 +203,10 @@ int main(int argc, char** argv) {
             const double quiet = level(10);
             [view setNeedsDisplay:YES];
             [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
-            const NSPoint centre = NSMakePoint(522, 223); // the head's centre, view coordinates, y down
+            const NSPoint centre = NSMakePoint(547, 248); // the head's centre (radius 155), view coordinates, y down
             auto at = [&](NSEventType type, double angle) {
                 // Bow Position 50%, Angle 0: on the left of the drawn head (mirrored).
-                const NSPoint q = NSMakePoint(centre.x - 65 * std::cos(angle), centre.y - 65 * std::sin(angle));
+                const NSPoint q = NSMakePoint(centre.x - 77.5 * std::cos(angle), centre.y - 77.5 * std::sin(angle));
                 NSEvent* e = [NSEvent mouseEventWithType:type location:NSMakePoint(q.x, h - q.y) modifierFlags:0 timestamp:0
                                             windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
                 if (type == NSEventTypeLeftMouseDown) [view mouseDown:e];

@@ -106,7 +106,7 @@ public:
 // The window. Made by makeEditor(), on platforms that have one.
 class Editor {
 public:
-    static constexpr uint32_t kWidth = 1220, kHeight = 780; // points
+    static constexpr uint32_t kWidth = 1370, kHeight = 830; // points
 
     virtual ~Editor() = default;
     virtual bool attach(void* parentView) = 0; // an NSView on macOS
