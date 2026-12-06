@@ -1041,6 +1041,31 @@ void plateInTheDrum() {
     e.setParam(membrane::kPlateMaterial, 2.0);
     renderSeconds(e, 0.6);
     check(e.membrane()->params().bendingStiffness > 2.0 * before, "thicker steel is stiffer", e.membrane()->params().bendingStiffness / before);
+    // On a stand: clamped at the centre, no cords; bowed at the edge it rings
+    // far more than hung, where the bow mostly drags the plate along.
+    auto bowedRinging = [](double mount) {
+        DrumEngine b;
+        b.activate(48000.0);
+        b.setParam(membrane::kHeadType, 1.0);
+        b.setParam(membrane::kPlateMount, mount);
+        b.setParam(membrane::kExciter, 1.0);
+        b.setParam(membrane::kBowPos, 1.0);
+        b.setParam(membrane::kBowForce, 30.0);
+        b.noteOn(1.0, 60);
+        const auto out = renderSeconds(b, 3.0);
+        const double a = std::exp(-2.0 * 3.141592653589793 * 40.0 / 48000.0); // above 40 Hz: not the swing
+        double low = 0.0, sum = 0.0;
+        for (std::size_t n = 0; n < out.size(); ++n) {
+            low = a * low + (1.0 - a) * out[n];
+            if (n >= out.size() / 3) sum += (out[n] - low) * (out[n] - low);
+        }
+        const auto* head = b.membrane();
+        return std::make_pair(std::sqrt(sum / (out.size() - out.size() / 3)), head->heldPoints() > 0 && head->params().suspension == 0.0);
+    };
+    const auto hung = bowedRinging(0.0), stand = bowedRinging(1.0);
+    std::printf("      bowed at the edge, 30 N: hung %.1f dB, on a stand %.1f dB\n", 20.0 * std::log10(hung.first), 20.0 * std::log10(stand.first));
+    check(stand.second && !hung.second && stand.first > 3.0 * hung.first, "on a stand it is held, and rings under the bow (ratio to hung)",
+          stand.first / hung.first);
     // And back: the drum returns, with its air, bottom head and shell.
     e.setParam(membrane::kHeadType, 0.0);
     renderSeconds(e, 0.6);

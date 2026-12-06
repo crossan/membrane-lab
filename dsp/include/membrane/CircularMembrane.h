@@ -91,6 +91,8 @@ struct MembraneParams {
     double poisson = 0.3;        // the plate's Poisson's ratio, for its free edge
     double suspension = 0.0;     // Hz: the cords holding a free plate let it rise and tilt this slowly (0 = no cords)
     double suspensionDamping = 0.3; // the cords' damping ratio
+    double holdRadius = 0.0;     // m: a free plate clamped at its centre, as on a stand: the points this close
+                                 // to the centre stay still (at least the centre point). 0 = not held. Not with cords
 };
 
 
@@ -155,6 +157,7 @@ public:
     void reserve(std::size_t maxSide) {
         const std::size_t total = maxSide * maxSide;
         for (auto* g : {&u_, &u1_, &u2_, &lapU_, &plateA_, &plateB_, &plateC_, &wx_, &wy_, &wc_, &links_}) g->reserve(total);
+        held_.reserve(total);
         for (auto* v : {&rowBegin_, &rowEnd_, &lapBegin_, &lapEnd_}) v->reserve(maxSide);
         colX_.reserve(maxSide);
     }
@@ -232,7 +235,9 @@ public:
         validate(p);
         MembraneParams unscaled = p;
         unscaled.gridScale = 1.0;
-        if (p.sampleRate != params_.sampleRate || cells_ > cellsFor(unscaled) || p.freeEdge != params_.freeEdge) return false;
+        if (p.sampleRate != params_.sampleRate || cells_ > cellsFor(unscaled) || p.freeEdge != params_.freeEdge ||
+            p.holdRadius != params_.holdRadius)
+            return false;
         params_ = p;
         h_ = 2.0 * p.radius / cells_;
         setCoefficients();
@@ -273,6 +278,8 @@ public:
                 u1_[c] = sample(src.u1_);
             }
         }
+        stillCentre(u_);
+        stillCentre(u1_);
         syncStretch();
     }
 
@@ -289,6 +296,8 @@ public:
                 const double y = (static_cast<double>(j) - centre) * toRadius;
                 u_[i + n_ * j] = u1_[i + n_ * j] = static_cast<T>(shape(x, y));
             }
+        stillCentre(u_);
+        stillCentre(u1_);
         syncStretch();
     }
 
@@ -314,6 +323,7 @@ public:
         for (std::size_t j = 0; j < n_; ++j) {
             for (std::size_t i = rowBegin_[j]; i < rowEnd_[j]; ++i) {
                 const std::size_t idx = i + n_ * j;
+                if (held(idx)) continue;
                 const double px = (static_cast<double>(i) - centre) * h_;
                 const double py = (static_cast<double>(j) - centre) * h_;
                 const double r = std::hypot(px - sx, py - sy);
@@ -356,9 +366,11 @@ public:
     // sweeps divided by interiorArea(), and a force on it is a pressure times
     // that area. For air (Drum.h). average(When::Next) on it needs
     // setVolumeTracking(true). Allocates nothing.
+    // A plate held at its centre has none: the air can't move points that
+    // are held, so it is left out (an empty patch).
     void makeWholePatch(Patch& s) const {
         s.clear();
-        if (interior_ == 0) return;
+        if (interior_ == 0 || !held_.empty()) return;
         s.whole = true;
         s.sumW2 = 1.0 / static_cast<double>(interior_);
     }
@@ -397,6 +409,7 @@ public:
         for (std::size_t j = jLo; j < jHi; ++j) {
             const std::size_t begin = std::max(rowBegin_[j], iLo), end = std::min(rowEnd_[j], iHi);
             for (std::size_t i = begin; i < end; ++i) {
+                if (held(i + n_ * j)) continue; // nothing can move a held point
                 const double px = (static_cast<double>(i) - centre) * h_;
                 const double py = (static_cast<double>(j) - centre) * h_;
                 const double r = std::hypot(px - sx, py - sy);
@@ -412,6 +425,7 @@ public:
             if (nearest == 1e300) { // the box around the patch holds no interior point: search the lot
                 for (std::size_t j = 0; j < n_; ++j)
                     for (std::size_t i = rowBegin_[j]; i < rowEnd_[j]; ++i) {
+                        if (held(i + n_ * j)) continue;
                         const double r = std::hypot((static_cast<double>(i) - centre) * h_ - sx,
                                                     (static_cast<double>(j) - centre) * h_ - sy);
                         if (r < nearest) { nearest = r; nearestIdx = i + n_ * j; }
@@ -539,6 +553,7 @@ public:
                 const auto row = static_cast<std::size_t>(r);
                 if (rowBegin_[row] >= rowEnd_[row]) continue;
                 const std::size_t i = std::clamp(static_cast<std::size_t>(clampTo(gx)), rowBegin_[row], rowEnd_[row] - 1);
+                if (held(i + n_ * row)) return freePointNear(gx, gy);
                 return i + n_ * row;
             }
         }
@@ -680,6 +695,7 @@ public:
             } else {
                 if (damped) plateUpdate<true, false>(); else plateUpdate<false, false>();
             }
+            if (!held_.empty()) holdCentre();
             return;
         }
         // Without high-frequency damping the L(u[n-1]) term is multiplied by
@@ -777,6 +793,17 @@ public:
     std::size_t gridSize() const { return n_; }
     int cells() const { return cells_; }
     std::size_t interiorPoints() const { return interior_; }
+    // How many points are held still (a plate on a stand), and the most any
+    // of them has moved now (0 if the hold works). For tests.
+    std::size_t heldPoints() const {
+        return static_cast<std::size_t>(std::count(held_.begin(), held_.end(), static_cast<unsigned char>(1)));
+    }
+    double heldMotion() const {
+        double most = 0.0;
+        for (std::size_t c = 0; c < held_.size(); ++c)
+            if (held_[c]) most = std::max({most, std::fabs(static_cast<double>(u_[c])), std::fabs(static_cast<double>(u1_[c]))});
+        return most;
+    }
     double gridSpacing() const { return h_; }
     double courant() const { return params_.waveSpeed * k_ / h_; }
     const MembraneParams& params() const { return params_; }
@@ -788,9 +815,74 @@ private:
             !(p.stretchLimit > 0))
             throw std::invalid_argument("invalid membrane parameters");
         if (p.freeEdge ? !(p.waveSpeed == 0 && p.stretchModulus == 0 && p.bendingStiffness > 0 && p.poisson >= 0 &&
-                           p.poisson < 0.5 && p.suspension >= 0 && p.suspensionDamping >= 0)
-                       : !(p.waveSpeed > 0))
+                           p.poisson < 0.5 && p.suspension >= 0 && p.suspensionDamping >= 0 && p.holdRadius >= 0 &&
+                           p.holdRadius < p.radius && !(p.holdRadius > 0 && p.suspension > 0))
+                       : !(p.waveSpeed > 0 && p.holdRadius == 0))
             throw std::invalid_argument("invalid membrane parameters");
+    }
+
+    // Whether a point is held still (a plate on a stand).
+    bool held(std::size_t c) const { return !held_.empty() && held_[c] != 0; }
+
+    // The points within holdRadius of the centre, and at least the one
+    // nearest it, and the box around them.
+    void buildHold() {
+        const std::size_t n = n_;
+        held_.assign(n * n, 0);
+        const double centre = 0.5 * static_cast<double>(n - 1), r2 = params_.holdRadius * params_.holdRadius;
+        holdLo_ = n;
+        holdHi_ = 0;
+        double nearest = 1e300;
+        std::size_t nearestIdx = 0;
+        for (std::size_t j = 1; j + 1 < n; ++j)
+            for (std::size_t i = rowBegin_[j]; i < rowEnd_[j]; ++i) {
+                const double x = (static_cast<double>(i) - centre) * h_, y = (static_cast<double>(j) - centre) * h_;
+                const double d2 = x * x + y * y;
+                if (d2 < nearest) { nearest = d2; nearestIdx = i + n * j; }
+                if (d2 <= r2) held_[i + n * j] = 1;
+            }
+        held_[nearestIdx] = 1;
+        for (std::size_t j = 1; j + 1 < n; ++j)
+            for (std::size_t i = rowBegin_[j]; i < rowEnd_[j]; ++i)
+                if (held_[i + n * j]) {
+                    holdLo_ = std::min({holdLo_, i, j});
+                    holdHi_ = std::max({holdHi_, i + 1, j + 1});
+                }
+    }
+
+    // Keep the held points still: u[n+1] there is 0, and the sum of u[n+1]
+    // without what the update wrote there.
+    void holdCentre() {
+        T* __restrict out = u2_.data();
+        double removed = 0.0;
+        for (std::size_t j = holdLo_; j < holdHi_; ++j)
+            for (std::size_t i = holdLo_; i < holdHi_; ++i) {
+                const std::size_t c = i + n_ * j;
+                if (!held_[c]) continue;
+                removed += static_cast<double>(out[c]);
+                out[c] = T(0);
+            }
+        nextSum_ -= removed;
+    }
+    void stillCentre(std::vector<T>& g) {
+        if (held_.empty()) return;
+        for (std::size_t j = holdLo_; j < holdHi_; ++j)
+            for (std::size_t i = holdLo_; i < holdHi_; ++i)
+                if (held_[i + n_ * j]) g[i + n_ * j] = T(0);
+    }
+
+    // The point nearest grid position gx, gy that is not held: pointNear()'s
+    // answer when its first guess is held.
+    std::size_t freePointNear(double gx, double gy) const {
+        double nearest = 1e300;
+        std::size_t best = npos;
+        for (std::size_t j = 1; j + 1 < n_; ++j)
+            for (std::size_t i = rowBegin_[j]; i < rowEnd_[j]; ++i) {
+                if (held(i + n_ * j)) continue;
+                const double d = std::hypot(static_cast<double>(i) - gx, static_cast<double>(j) - gy);
+                if (d < nearest) { nearest = d; best = i + n_ * j; }
+            }
+        return best;
     }
 
     // A plate's masks: which second differences count (wx_, wy_ at points,
@@ -799,11 +891,13 @@ private:
     // past the free edge). Its whole-plate motions for the cords.
     void buildPlate() {
         const std::size_t n = n_, total = n * n;
+        held_.clear();
         if (!params_.freeEdge) {
             for (auto* g : {&plateA_, &plateB_, &plateC_, &wx_, &wy_, &wc_, &links_}) g->clear();
             colX_.clear();
             return;
         }
+        if (params_.holdRadius > 0) buildHold();
         for (auto* g : {&plateA_, &plateB_, &plateC_, &wx_, &wy_, &wc_, &links_}) g->assign(total, T(0));
         colX_.resize(n);
         for (std::size_t i = 0; i < n; ++i) colX_[i] = static_cast<T>(static_cast<double>(i) - 0.5 * static_cast<double>(n - 1));
@@ -1239,6 +1333,8 @@ private:
     std::vector<T> colX_; // each column's (and row's) offset from the centre, in grid steps
     double rigidScale_[2] = {0, 0};
     double rigid_[3][3] = {}; // this step's whole-plate parts of u[n], u[n-1], u[n+1]
+    std::vector<unsigned char> held_; // 1 where a held plate's point stays still; empty when nothing is held
+    std::size_t holdLo_ = 0, holdHi_ = 0; // the held points' box, rows and columns [lo, hi)
     double cordSpring_ = 0, cordDamp_ = 0;
     // Volume tracking: sum of u[n+1] inside, kept through pushes; sum of L(u[n]).
     bool trackVolume_ = false;

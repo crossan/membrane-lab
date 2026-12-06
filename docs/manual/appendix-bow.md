@@ -44,7 +44,7 @@ Mallet + Bow, the mallet strikes a head with the rod on it too.
 | Exciter | Mallet strikes, as before. Bow bows for as long as the key is held. Mallet + Bow strikes and then bows. |
 | Bow Force | How hard the bow presses at full velocity (or full pressure), in newtons. |
 | Bow Speed | How fast the bow is drawn, in metres per second. |
-| Bow Position | Where it passes through the head, from the centre (0%) towards the rim. |
+| Bow Position | Where it passes through the head, from the centre (0%) to the rim (100%). |
 | Bow Angle | Where round the drum, from the line the mallet strikes along. |
 | Bow Rod Mass | The rod's weight, or "bare head" for none. |
 
@@ -107,5 +107,7 @@ whatever the size of the drum.
   this with everything on the head at once). A bow held still can only grip
   or slide, so it can only take energy out. No setting can make the drum
   blow up.
-- On metal plates or a tam-tam, a bow at the edge would excite the plate.
-  That will come with those models.
+- A metal plate (Head Type Plate) is bowed best at its edge, on a stand
+  (Plate Mount Stand). Hung on its cords, the bow mostly pushes the whole
+  plate away rather than making it ring. A plate is much heavier than a
+  head, so it needs more force: about 30 N.

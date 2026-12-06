@@ -7,23 +7,22 @@ about anything that sounds wrong, crashes, or is confusing.
 
 ## New in this version
 
-- **A metal plate.** In the Head panel, switch **Membrane / Plate** to
-  Plate: the head becomes a round metal plate hung on cords, like a gong
-  or a bell plate, with rings that spread far apart and last a long time.
-  Choose its **Metal** (bronze, brass, steel or aluminium), **Thickness**
-  and **Decay**; Size and HF Damping work as before. The window shows the
-  plate's lowest ring. The mallet, bow, actuator, marble and snares all
-  play it; the shell, the air and the bottom head are dimmed, since a plate
-  hangs free. Try bowing it near the edge. See "Plate" and the Plate
-  appendix in the manual.
-- Your drum settings are kept while the plate is on: switch back to
-  Membrane and the drum is as you left it.
+- **A plate on a stand.** The plate has a new **Mount** knob: **Hung** (on
+  cords, like a gong, as before) or **Stand** (clamped at its centre, like
+  a cymbal). The clamp is drawn in the middle of the picture. A plate on a
+  stand rings lower and differently from a hung one.
+- **Bowing a plate works much better on a stand.** Hung, the bow mostly
+  pushed the whole plate along instead of making it ring, which is why it
+  was hard to get much sound. On a stand, bowed at the edge with Bow Force
+  around 30 N, it sings. Try the "Bowed plate" in the manual's Things to
+  try.
+- **Bow Position now reaches the edge (100%)**, where a plate moves most.
 
-Version 0.6.0 brought the bottom head, snares underneath it and a Grid
-Budget that counts everything; 0.5.0 the ringing shell and the bigger
-window; 0.4.0 the snares, bowing with the mouse and the moving head in
-Logic; 0.3.0 the window; 0.2.0 the bow, Size Tracking and the safety
-limiter. The manual covers them all.
+Version 0.7.0 brought the metal plate; 0.6.0 the bottom head, snares
+underneath it and a Grid Budget that counts everything; 0.5.0 the ringing
+shell and the bigger window; 0.4.0 the snares, bowing with the mouse and the
+moving head in Logic; 0.3.0 the window; 0.2.0 the bow, Size Tracking and the
+safety limiter. The manual covers them all.
 
 If you installed an earlier version, follow "Updating" below.
 

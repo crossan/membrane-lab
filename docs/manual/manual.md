@@ -117,17 +117,21 @@ plate's controls in place of Tension, Decay, Stiffness and Stretch:
 | Plate Thickness | 0.5–6 mm | 1.5 mm | Thicker is higher in pitch: twice as thick, an octave up. |
 | Plate Decay | 0.5–60 s | 12 s | How long it rings: the time to fall by 60 dB. |
 | HF Damping | 0–10 | 1 | How much faster high overtones die than low ones. On a plate it is gentler than on a membrane, and the same for every plate: at 1 it takes a few seconds off the brightest ringing. |
+| Plate Mount | Hung, Stand | Hung | How the plate is held. **Hung:** on cords, like a gong; it can swing as a whole. **Stand:** clamped at its centre, like a cymbal or a bell plate on a stand; the clamp is drawn at the centre of the picture. Choose Stand to bow it. |
 
-The plate's pitch is not one note but many, unevenly spaced: the lowest is
-a saddle shape, two opposite edges rising while the other two fall. Beside
+The plate's pitch is not one note but many, unevenly spaced. Hung, the
+lowest is a saddle shape, two opposite edges rising while the other two
+fall. On a stand the clamp adds lower rings, with the edge flapping around
+the held centre. Beside
 the picture, the window shows the plate's size, metal and thickness and
 about where its lowest ring is. Notes move the plate's pitch as they move a
 membrane's (Key Tracking, bends, MPE), by making it stiffer or softer.
 
-A plate hangs free, so it has no air under it, no shell and no bottom
-head: those panels are dimmed, and their settings are kept for when you
-switch back. The mallet, bow, actuator, marble and snares all work on a
-plate. See the Plate appendix.
+A plate has no air under it, no shell and no bottom head: those panels are
+dimmed, and their settings are kept for when you switch back. The mallet,
+bow, actuator, marble and snares all work on a plate. To bow a plate, put it
+on a stand: hung, the bow mostly pushes the whole plate along rather than
+making it ring. See the Plate appendix.
 
 ### Mallet
 
@@ -240,7 +244,7 @@ device's header. See the Actuator appendix.
 | Exciter | Mallet, Bow, Mallet + Bow | Mallet | What a note does: strike, bow while the key is held, or strike and then bow. |
 | Bow Force | 0.1–50 N | 10 N | How hard the bow presses at full velocity or full pressure. |
 | Bow Speed | 0.01–2 m/s | 0.2 m/s | How fast it is drawn. MPE Y (slide) moves it from 0 to twice this. |
-| Bow Position | 0–92% of the radius | 0% | Where it passes through the head, from the centre. |
+| Bow Position | 0–100% of the radius | 0% | Where it passes through the head, from the centre. 100% is the edge: a drum's rim hardly moves there, a plate's edge moves most. |
 | Bow Angle | 0–360° | 0° | Where round the drum. |
 | Bow Rod Mass | bare head, or up to 50 g | 5 g | A small rod fixed to the head where the bow rubs it. Heavier is lower and grittier. |
 
@@ -401,9 +405,9 @@ second, so idle instances cost almost nothing.
   Thickness 0.5 mm, Plate Decay 10 s, Strike Position 80%.
 - **Bell plate:** Head Plate, Size 10 cm, Plate Material Steel, Plate
   Thickness 3 mm, Plate Decay 8 s, Strike Position 50%.
-- **Bowed plate:** Head Plate, Exciter Bow, Size 20 cm, Plate Material
-  Steel, Plate Thickness 1 mm, Bow Position 90%: bowed near the edge, as
-  players bow a cymbal. Hold the note.
+- **Bowed plate:** Head Plate, Plate Mount Stand, Exciter Bow, Bow
+  Position 100%, Bow Force 30 N: bowed at the edge, as players bow a
+  cymbal. Hold the note. More force sounds louder, up to about 30 N.
 - **Rattling plate:** Head Plate, Marble Mass 5 g, then hit it.
 - **Tuned plates:** Head Plate, Key Tracking 100%: each key makes the plate
   stiffer or softer.

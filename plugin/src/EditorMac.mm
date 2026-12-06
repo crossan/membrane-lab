@@ -193,7 +193,8 @@ std::vector<Knob> makeKnobs() {
         Tint::Amber);
     row(cHead, {{kSize, "Size"}, {kTension, "Tension"}, {kDecay, "Decay"}, {kHfDamping, "HF Damping"}, {kStiffness, "Stiffness"}, {kStretch, "Stretch"}},
         Tint::Ink, 1);
-    row(cHead, {{kSize, "Size"}, {kPlateMaterial, "Metal"}, {kPlateThickness, "Thickness"}, {kPlateDecay, "Decay"}, {kHfDamping, "HF Damping"}},
+    row(cHead, {{kSize, "Size"}, {kPlateMaterial, "Metal"}, {kPlateThickness, "Thickness"}, {kPlateDecay, "Decay"}, {kHfDamping, "HF Damping"},
+                {kPlateMount, "Mount"}},
         Tint::Ink, 2);
     row(cPitch, {{kKeyTrack, "Key Track"}, {kSizeTrack, "Size Track"}, {kRootKey, "Root Key"}, {kGlide, "Glide"}, {kBendRange, "Bend Range"}},
         Tint::Ink);
@@ -427,7 +428,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     if (card == cMallet) return ex == 1 ? @"off" : @"strikes on each note";
     if (card == cBow) return ex == 0 ? @"off" : @"while a key is held";
     if (card == cActuator && values_[kActDrive] <= 0) return @"off: raise Drive";
-    if (card == cBody) return [self plate] ? @"not with a plate: it hangs free" : [self shellNote];
+    if (card == cBody) return [self plate] ? @"not with a plate" : [self shellNote];
     if (card == cBottom && [self plate]) return @"not with a plate";
     if (card == cBottom)
         return values_[kBottomHead] <= 0.5 ? @"off" : values_[kShellDepth] <= 0 ? @"needs Shell Depth" : @"joined to the top by the air";
@@ -614,6 +615,15 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
 
 - (void)drawMembrane {
     [self drawRim:kTopDisc u:picture_.u scale:envelope_];
+    if ([self plate] && values_[kPlateMount] > 0.5) { // the stand's clamp, held still at the centre
+        const CGFloat r = 0.13 * kHeadR;
+        NSBezierPath* clamp = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(kHeadCentre.x - r, kHeadCentre.y - r, 2 * r, 2 * r)];
+        [rgb(40, 44, 50) setFill];
+        [clamp fill];
+        clamp.lineWidth = 1.5;
+        [rgb(150, 140, 110) setStroke];
+        [clamp stroke];
+    }
     // The strike line: the mallet hits along it, and angles count from it.
     NSBezierPath* strike = [NSBezierPath bezierPath];
     [strike moveToPoint:kHeadCentre];
@@ -700,7 +710,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     const double top = havePicture_ && picture_.cells > 0 ? picture_.waveSpeed : values_[kTension];
     const double speed = havePicture_ && picture_.bottomOn ? picture_.bottomWaveSpeed : top * std::pow(2.0, values_[kBottomTune] / 12.0);
     const double hz = 2.404825557695773 * speed / (2.0 * M_PI * radius);
-    NSString* s = [self plate] ? @"A plate hangs free on its cords, with no shell or bottom head. Switch Head to Membrane for the drum."
+    NSString* s = [self plate] ? @"A plate has no shell, air or bottom head. Switch Head to Membrane for the drum."
                   : values_[kShellDepth] <= 0
                       ? @"The bottom head is joined to the top one by the air between them: raise Shell Depth to close the drum."
                       : [NSString stringWithFormat:@"About %.0f Hz on its own. Through the air, the two heads ring together.", hz];
@@ -738,7 +748,11 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     if (havePicture_ && picture_.cells > 0 && picture_.plate) { // a free plate: its lowest mode, the (2,0) saddle
         static NSString* const metals[4] = {@"bronze", @"brass", @"steel", @"aluminium"};
         const int metal = std::clamp(int(std::lround(values_[kPlateMaterial])), 0, 3);
-        const double hz = 5.262 * picture_.stiffness / (2.0 * M_PI * radius * radius);
+        // Hung: the free plate's saddle; on a stand, the clamp brings a lower
+        // umbrella mode (DrumEngine::kStandClamp): 3.6 on a fine grid, 2.8-4.0
+        // on the plugin's, as the clamp covers more or fewer points; 3.3 typical.
+        const double lambda2 = values_[kPlateMount] > 0.5 ? 3.3 : 5.262;
+        const double hz = lambda2 * picture_.stiffness / (2.0 * M_PI * radius * radius);
         text([NSString stringWithFormat:@"%.0f cm across · %.1f mm %@", radius * 200.0, values_[kPlateThickness], metals[metal]], NSMakeRect(x, y, w, 16),
              12, ink());
         y += 18;

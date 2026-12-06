@@ -83,7 +83,7 @@ it for each package, so reports name the build.
 | Exciter | Mallet, Bow, Mallet + Bow | Mallet | at once (puts the bow on or takes it off) |
 | Bow Force | 0.1–50 N at full velocity or pressure | 10 N | at once, eased |
 | Bow Speed | 0.01–2 m/s (MPE Y at its middle) | 0.2 m/s | at once, eased |
-| Bow Position | 0–92% of the radius | 0% | at once (moves it there) |
+| Bow Position | 0–100% of the radius (100% the edge) | 0% | at once (moves it there) |
 | Bow Angle | 0–360° from the strike line | 0° | at once (moves it there) |
 | Bow Rod Mass | 0 (bare head) – 50 g | 5 g | at once |
 | Size Tracking | 0–100% of a semitone per key | 0% | at once |
@@ -106,6 +106,7 @@ it for each package, so reports name the build.
 | Plate Material | Bronze, Brass, Steel, Aluminium | Bronze | at once (a new grid) |
 | Plate Thickness | 0.5–6 mm | 1.5 mm | at once (a new grid) |
 | Plate Decay | 0.5–60 s, to fall by 60 dB | 12 s | at once |
+| Plate Mount | Hung (on cords), Stand (clamped over 13% of the radius at its centre) | Hung | at once (a new grid) |
 
 Decay is stored as twice its time to fall by 60 dB, and shown as the true
 time: up to 0.4.0 the head's loss was set as if Decay were twice what it

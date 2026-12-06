@@ -939,6 +939,85 @@ void plateHangsStill() {
     check(late < 0.01 * early, "the cords bring a struck plate back (late / early rise)", late / early);
 }
 
+// A plate clamped at its centre, as on a stand: the held points never move,
+// and energy holds with a mallet, snares (whose wires cross the centre), a
+// marble on it and a bow at the edge, each step changing by the bow's work.
+void heldPlateEnergyIsConserved() {
+    auto p = freePlate();
+    p.sampleRate = 48000.0;
+    p.radius = 0.2;
+    p.holdRadius = 0.025;
+    Rig<double> rig(p);
+    membrane::SnareParams sp;
+    sp.t60 = 0.0;
+    sp.hfDamping = 0.0;
+    rig.drum.setSnares(sp);
+    membrane::MarbleParams m;
+    m.settleTime = 0.0;
+    m.rollingLoss = 1e12;
+    rig.drum.setMarble(0.02, 0.0, m); // on the held centre: the patch goes round it
+    rig.drum.setBow(0.98, 0.0);
+    rig.drum.hitMallet(0.3, 0.1, 5.0);
+    rig.drum.bow(20.0, 0.3);
+    rig.drum.step();
+    double prev = rig.drum.totalEnergy(), worst = 0.0, top = prev, still = 0.0;
+    for (int n = 0; n < 20000; ++n) {
+        rig.drum.bow(20.0, 0.3);
+        rig.drum.step();
+        const double e = rig.drum.totalEnergy();
+        worst = std::max(worst, std::fabs(e - prev - rig.drum.bowing().work()));
+        top = std::max(top, e);
+        prev = e;
+        still = std::max(still, rig.head.heldMotion());
+    }
+    check(still == 0.0 && rig.head.heldPoints() > 0, "a held plate's centre never moves (m)", still);
+    check(worst / top < 1e-12, "held plate: energy = the bow's work, with mallet, snares and marble (worst step)", worst / top);
+}
+
+// Bowed at the edge, a plate on cords is dragged away whole (the bow just
+// carries it); a held one can't be, so the bow has to make it ring.
+void bowedHeldPlateRings() {
+    double drift[2], ringing[2];
+    for (int held = 0; held < 2; ++held) {
+        auto p = freePlate();
+        p.sampleRate = 48000.0;
+        p.radius = 0.15;
+        p.bendingStiffness = 1.5;
+        p.density = 12.9;
+        p.t60 = 12.0;
+        if (held) p.holdRadius = 0.02;
+        else p.suspension = 2.0;
+        Rig<double> rig(p);
+        rig.drum.setBow(0.98, 0.0);
+        membrane::CircularMembrane<double>::Patch rim;
+        rig.head.makePatch(-0.9, 0.0, 0.02, rim); // across from the bow
+        double meanV = 0.0, ac = 0.0, top = 0.0;
+        std::vector<double> v(48000);
+        for (int n = 0; n < 48000 * 2; ++n) {
+            rig.drum.bow(20.0, 0.3);
+            const double before = rig.head.average(rim, membrane::CircularMembrane<double>::When::Now);
+            rig.drum.step();
+            const double vel = (rig.head.average(rim, membrane::CircularMembrane<double>::When::Now) - before) * p.sampleRate;
+            if (n >= 48000) v[n - 48000] = vel;
+            top = std::max(top, std::fabs(rig.head.average(rim, membrane::CircularMembrane<double>::When::Now)));
+        }
+        // Above 40 Hz only: the swing on the cords is not ringing.
+        const double a1 = std::exp(-2.0 * 3.141592653589793 * 40.0 / p.sampleRate);
+        double low = v[0];
+        for (double x : v) {
+            low = a1 * low + (1.0 - a1) * x;
+            ac += (x - low) * (x - low) / v.size();
+        }
+        (void)meanV;
+        drift[held] = top;
+        ringing[held] = std::sqrt(ac);
+    }
+    std::printf("      bowed at the edge: on cords it moves %.3g mm, ringing (above 40 Hz) %.3g m/s; held, %.3g mm, ringing %.3g m/s\n", drift[0] * 1e3,
+                ringing[0], drift[1] * 1e3, ringing[1]);
+    check(drift[1] < 0.2 * drift[0] && ringing[1] > ringing[0], "a held plate isn't dragged away, and rings more (ringing ratio)",
+          ringing[1] / ringing[0]);
+}
+
 void plateFloatStaysStable() {
     auto p = freePlate();
     p.sampleRate = 48000.0;
@@ -1886,6 +1965,8 @@ int main() {
     plateLossyEnergyNeverIncreases();
     plateHangsStill();
     plateFloatStaysStable();
+    heldPlateEnergyIsConserved();
+    bowedHeldPlateRings();
     marbleEnergyIsConserved();
     marbleRollingLossyEnergy();
     marbleRestsOnItsWeight();

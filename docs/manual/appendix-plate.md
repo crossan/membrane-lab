@@ -18,9 +18,24 @@ sounds:
 - **It rings for a long time.** Metal loses very little energy, so a plate
   can ring for tens of seconds.
 
-Membrane's plate is a flat disc hung by cords, which let it swing slowly as
-a whole (about twice a second) without holding its edge. The picture of the
-plate leaves that swing out and shows only the ringing.
+## Hung or on a stand
+
+**Plate Mount** chooses how the plate is held:
+
+- **Hung:** on cords, like a gong. The cords let it swing slowly as a whole
+  (about twice a second) without holding its edge. The picture leaves that
+  swing out and shows only the ringing.
+- **Stand:** clamped at its centre, like a cymbal or a bell plate on a
+  stand. A small disc in the middle (an eighth of the radius) is held
+  still; the picture draws it. The clamp adds rings the hung plate doesn't
+  have, with the edge flapping up and down around the held centre, so a
+  plate on a stand rings lower: its lowest ring is about two thirds of the
+  hung plate's.
+
+The stand is also what makes the plate bowable. A bow grips the plate and
+pulls it along; hung, the whole plate simply moves with it, a few
+centimetres each second, and hardly rings. Clamped, it can't follow, so the
+bow has to set it ringing: about 17 dB more at the edge.
 
 ## Pitch: size, metal and thickness
 
@@ -48,14 +63,17 @@ pitch, so the high shimmer fades first and the low hum lasts.
 
 ## No shell, no air
 
-A plate hangs free, so it has no shell, no air underneath and no bottom
-head. With Head set to Plate, those panels are dimmed; their settings are
-kept and come back when you switch to Membrane.
+A plate has no shell, no air underneath and no bottom head. With Head set
+to Plate, those panels are dimmed; their settings are kept and come back
+when you switch to Membrane.
 
 Everything else still plays it. The mallet hits it: a soft, heavy beater
-stays on the metal longer, so it sets off fewer of the high rings. The bow, near the edge,
-makes it sing as long as you hold the note, as players bow a cymbal or a
-gong's rim. The actuator drives it with audio, the marble rattles on it and
+stays on the metal longer, so it sets off fewer of the high rings. The bow, at the edge of
+a plate on a stand, makes it sing as long as you hold the note, as players
+bow a cymbal. A plate is much heavier than a drum head, so it needs a firmer
+bow: try 30 N. Bow Position 100% is the edge. The bow touches the grid point
+nearest it, so on a coarse plate grid the last few percent all land on the
+same edge point. The actuator drives it with audio, the marble rattles on it and
 the snares buzz against it.
 
 ## The grid and the CPU

@@ -120,6 +120,7 @@ const char* const kOffOn[2] = {"Off", "On"};
 const char* const kSides[2] = {"Top", "Bottom"};
 const char* const kHeadTypes[2] = {"Membrane", "Plate"};
 const char* const kPlateMetalNames[4] = {"Bronze", "Brass", "Steel", "Aluminium"};
+const char* const kMounts[2] = {"Hung", "Stand"};
 
 // A choice's names, and how many.
 const char* const* choiceNames(uint32_t id, int& count) {
@@ -130,6 +131,7 @@ const char* const* choiceNames(uint32_t id, int& count) {
     case kSnareSide: count = 2; return kSides;
     case kHeadType: count = 2; return kHeadTypes;
     case kPlateMaterial: count = 4; return kPlateMetalNames;
+    case kPlateMount: count = 2; return kMounts;
     default: count = 0; return nullptr;
     }
 }
@@ -369,7 +371,8 @@ bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, 
     case kBottomHead:
     case kSnareSide:
     case kHeadType:
-    case kPlateMaterial: {
+    case kPlateMaterial:
+    case kPlateMount: {
         int count = 0;
         const char* const* names = choiceNames(id, count);
         std::snprintf(display, size, "%s", names[std::clamp(static_cast<int>(std::lround(value)), 0, count - 1)]);

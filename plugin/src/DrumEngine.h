@@ -97,6 +97,7 @@ enum ParamId : uint32_t {
     kPlateMaterial = 55,
     kPlateThickness = 56,
     kPlateDecay = 57,
+    kPlateMount = 58,
     kParamCount
 };
 
@@ -169,7 +170,7 @@ inline constexpr ParamSpec kParams[kParamCount] = {
     // A rosined bow drawn through the head along its motion, as in a friction drum.
     {kBowForce, "Bow Force", "Bow", 0.1, 50.0, 10.0, Applies::Live},    // N at full velocity or pressure
     {kBowSpeed, "Bow Speed", "Bow", 0.01, 2.0, 0.2, Applies::Live},     // m/s; MPE Y at its middle
-    {kBowPos, "Bow Position", "Bow", 0.0, 0.92, 0.0, Applies::Live},    // fraction of radius from centre
+    {kBowPos, "Bow Position", "Bow", 0.0, 1.0, 0.0, Applies::Live},     // fraction of radius from centre
     {kBowAngle, "Bow Angle", "Bow", 0.0, 360.0, 0.0, Applies::Live},    // degrees from the strike line
     // A rod fixed to the head under the bow, the part the bow rubs. 0 = the bare head.
     {kBowRod, "Bow Rod Mass", "Bow", 0.0, 50.0, 5.0, Applies::Live},    // g
@@ -202,6 +203,7 @@ inline constexpr ParamSpec kParams[kParamCount] = {
     {kPlateMaterial, "Plate Material", "Head", 0.0, 3.0, 0.0, Applies::Live},        // Bronze, Brass, Steel, Aluminium
     {kPlateThickness, "Plate Thickness", "Head", 0.5, 6.0, 1.5, Applies::Live},      // mm
     {kPlateDecay, "Plate Decay", "Head", 0.5, 60.0, 12.0, Applies::Live},            // s, to fall by 60 dB
+    {kPlateMount, "Plate Mount", "Head", 0.0, 1.0, 0.0, Applies::Live},              // Hung (on cords), Stand (held at its centre)
 };
 
 // Plate metals: Young's modulus (Pa), density (kg/m^3), Poisson's ratio.
@@ -221,11 +223,12 @@ constexpr double decaySeconds(double stored) { return 0.5 * stored; }
 // Parameters that take whole numbers: semitones, choices, wires.
 constexpr bool isStepped(uint32_t id) {
     return id == kRootKey || id == kBendRange || id == kExciter || id == kSnareStrands || id == kShellMaterial || id == kBottomHead ||
-           id == kSnareSide || id == kHeadType || id == kPlateMaterial;
+           id == kSnareSide || id == kHeadType || id == kPlateMaterial || id == kPlateMount;
 }
 // Choices, shown by name.
 constexpr bool isChoice(uint32_t id) {
-    return id == kExciter || id == kShellMaterial || id == kBottomHead || id == kSnareSide || id == kHeadType || id == kPlateMaterial;
+    return id == kExciter || id == kShellMaterial || id == kBottomHead || id == kSnareSide || id == kHeadType || id == kPlateMaterial ||
+           id == kPlateMount;
 }
 
 class DrumEngine {
@@ -299,7 +302,8 @@ public:
             applyShell();
             break;
         case kPlateMaterial:
-        case kPlateThickness: updateGrid(false); break;
+        case kPlateThickness:
+        case kPlateMount: updateGrid(false); break;
         case kPickup:
         case kPickupAngle:
         case kPickupSpread:
@@ -610,7 +614,7 @@ public:
         const CircularMembrane<float>& head = *heads_[live_];
         if (p.awake) head.sampleDisplacement(HeadPicture::kSide, p.u);
         else std::fill(std::begin(p.u), std::end(p.u), 0.0f);
-        if (p.awake && head.params().freeEdge) withoutSwing(p.u);
+        if (p.awake && head.params().freeEdge && head.params().suspension > 0) withoutSwing(p.u); // on a stand it can't swing
         p.radius = static_cast<float>(head.params().radius);
         p.waveSpeed = static_cast<float>(head.params().waveSpeed);
         p.plate = head.params().freeEdge;
@@ -697,7 +701,8 @@ public:
 
     // The plate the settings describe, moved by `semitones` (its pitch goes
     // as its stiffness): the metal at Plate Thickness, hung on cords that
-    // let it swing at 2 Hz, its loss Plate Decay and HF Damping (gentler).
+    // let it swing at 2 Hz or on a stand (Plate Mount), its loss Plate Decay
+    // and HF Damping (gentler).
     MembraneParams plateParams(double semitones) const {
         const PlateMetal& m = kPlateMetals[std::clamp(static_cast<int>(std::lround(values_[kPlateMaterial])), 0, 3)];
         const double thickness = values_[kPlateThickness] * 1e-3;
@@ -709,8 +714,12 @@ public:
         p.density = m.density * thickness;
         const double kappa = plateStiffnessOf(m.youngsModulus, thickness, m.poisson, m.density) * std::pow(2.0, semitones / 12.0);
         p.bendingStiffness = std::clamp(kappa, kPlateStiffnessMin, kPlateStiffnessMax);
-        p.suspension = 2.0;
-        p.suspensionDamping = 0.3;
+        if (values_[kPlateMount] > 0.5) { // on a stand: clamped at the centre, no cords
+            p.holdRadius = kStandClamp * p.radius;
+        } else {
+            p.suspension = 2.0;
+            p.suspensionDamping = 0.3;
+        }
         p.t60 = values_[kPlateDecay];
         p.hfDamping = values_[kHfDamping] * kPlateHfScale * p.bendingStiffness;
         p.sampleRate = sampleRate_;
@@ -719,6 +728,12 @@ public:
     // A plate's stiffness, m^2/s, within two octaves past the thinnest and
     // thickest plates: 0.5 mm of bronze (0.52) to 6 mm of aluminium (9.3).
     static constexpr double kPlateStiffnessMin = 0.13, kPlateStiffnessMax = 37.0;
+    // A plate on a stand is clamped over this share of its radius (2 cm of a
+    // 15 cm plate, a cymbal's felts). A fixed share keeps its modes in the
+    // same ratios at every size: the lowest at lambda^2 about 3.6 on a fine
+    // grid (3.0-3.4 on the plugin's), with another near 4.2, both below the
+    // free plate's saddle (5.26).
+    static constexpr double kStandClamp = 0.13;
     // HF Damping on a plate, per unit and per m^2/s of its stiffness. On a
     // plate a mode's frequency goes as stiffness x wavenumber^2, and this
     // loss as hfDamping x wavenumber^2, so scaled by the stiffness the loss
