@@ -145,7 +145,7 @@ const clap_plugin_descriptor* MembranePlugin::descriptor() {
         CLAP_VERSION,
         "dev.membrane-lab.membrane",
         "Membrane",
-        "membrane-lab",
+        "moamusic",
         "",
         "",
         "",

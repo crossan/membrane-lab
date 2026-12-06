@@ -10,6 +10,9 @@ about anything that sounds wrong, crashes, or is confusing.
 - **Bowing a plate needs less force.** On a plate, the bow now presses
   three times as hard as Bow Force says, so the default 10 N makes a plate
   on a stand sing, about as 30 N did in 0.8.0. Drum heads are unchanged.
+- **The maker's name is now "moamusic".** Hosts list Membrane under
+  moamusic instead of membrane-lab: in Logic, **AU Instruments > moamusic >
+  Membrane**. It is the same plugin, so your saved projects still find it.
 
 Version 0.8.0 brought the plate on a stand and Bow Position to the edge;
 0.7.0 the metal plate; 0.6.0 the bottom head, snares underneath it and a
@@ -58,9 +61,9 @@ If you installed an earlier version, follow "Updating" below.
 5. Start your host, or rescan plugins if it is already running.
    - **Logic:** Logic checks new Audio Units when it starts. Membrane then
      appears in a software instrument track's Instrument slot under
-     **AU Instruments > membrane-lab > Membrane**.
+     **AU Instruments > moamusic > Membrane**.
    - **Bitwig:** Membrane appears in the browser as an instrument from
-     "membrane-lab".
+     "moamusic".
 
 If your host says Membrane failed to load, check step 4 first, then that it
 is directly in the right folder, not in a subfolder. In Logic, open

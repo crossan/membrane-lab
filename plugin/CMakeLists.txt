@@ -87,7 +87,7 @@ if(APPLE)
       OUTPUT_NAME Membrane
       BUNDLE_IDENTIFIER dev.membrane-lab.membrane.auv2
       BUNDLE_VERSION ${PROJECT_VERSION}
-      MANUFACTURER_NAME "membrane-lab"
+      MANUFACTURER_NAME "moamusic"
       MANUFACTURER_CODE "Mlab" # at least one capital: all-lowercase codes are Apple's
       SUBTYPE_CODE "Mbrn"
       INSTRUMENT_TYPE "aumu")  # a music device: notes in, audio out

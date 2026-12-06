@@ -369,7 +369,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
 
 - (void)drawHeader {
     text(@"MEMBRANE", NSMakeRect(20, 12, 200, 24), 18, ink(), NSFontWeightBold, NSTextAlignmentLeft, false, 1.0);
-    NSString* version = [NSString stringWithFormat:@"membrane-lab · %s", MEMBRANE_VERSION];
+    NSString* version = [NSString stringWithFormat:@"moamusic · %s", MEMBRANE_VERSION];
     text(version, NSMakeRect(136, 17, 220, 16), 12, muted());
     text(@"exciters drive the head  →  the head  →  pickups listen", NSMakeRect(380, 17, 460, 16), 12, muted(), NSFontWeightRegular,
          NSTextAlignmentCenter);
