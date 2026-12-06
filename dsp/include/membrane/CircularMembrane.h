@@ -267,11 +267,13 @@ public:
         syncStretch();
     }
 
-    // Overall decay time in seconds (0 = no frequency-independent loss). Safe
-    // to change while the head rings; it changes no grid, only coefficients.
+    // Overall decay time in seconds: the time to fall by 60 dB (0 = no
+    // frequency-independent loss). Safe to change while the head rings; it
+    // changes no grid, only coefficients. Amplitudes fall as exp(-sigma0 t),
+    // so 60 dB (a factor of 1000) takes ln(1000) / sigma0.
     void setT60(double t60) {
         params_.t60 = t60;
-        const double sigma0 = t60 > 0 ? 6.0 * std::log(10.0) / t60 : 0.0;
+        const double sigma0 = t60 > 0 ? 3.0 * std::log(10.0) / t60 : 0.0;
         invDenom_ = static_cast<T>(1.0 / (1.0 + sigma0 * k_));
         prevCoeff_ = static_cast<T>(1.0 - sigma0 * k_);
     }

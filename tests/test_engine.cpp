@@ -237,7 +237,7 @@ void malletSettingsLeaveTheRingAlone() {
     check(e.membrane() == head && e.membrane()->energy() == energy, "mallet settings leave the ringing head alone",
           e.membrane()->energy() / energy);
     e.setParam(membrane::kDecay, 0.2);
-    check(e.membrane()->params().t60 == 0.2, "Decay applies at once (t60)", e.membrane()->params().t60);
+    check(e.membrane()->params().t60 == 0.1, "Decay applies at once (stored 0.2: t60 0.1 s)", e.membrane()->params().t60);
 }
 
 // A grid change while the mallet is on the head waits for it to leave; a new

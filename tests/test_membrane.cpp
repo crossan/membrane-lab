@@ -757,7 +757,7 @@ void marbleRollingLossyEnergy() {
 // At rest the contact carries the marble's weight: K eta^1.5 = M g.
 void marbleRestsOnItsWeight() {
     auto p = smallDrum();
-    p.t60 = 0.2;
+    p.t60 = 0.1; // settled within the second
     p.hfDamping = 0.002;
     Rig<double> rig(p);
     membrane::MarbleParams m;
@@ -1175,6 +1175,22 @@ void realTimePathDoesNotAllocate() {
 
 // setT60 on a ringing head changes the decay from then on, and matches a head
 // configured with that t60 from the start when applied before any step.
+// t60 is the time to fall by 60 dB: the energy (amplitude squared) is down
+// by 60 dB after t60, with no other loss.
+void t60IsSixtyDecibels() {
+    auto p = smallDrum();
+    p.t60 = 0.25;
+    p.hfDamping = 0.0;
+    membrane::CircularMembrane<double> d(p);
+    d.strike(0.3, 0.1, 0.03);
+    d.step();
+    const double e0 = d.energy();
+    const int steps = static_cast<int>(p.t60 * p.sampleRate);
+    for (int n = 0; n < steps; ++n) d.step();
+    const double db = 10.0 * std::log10(d.energy() / e0);
+    check(std::fabs(db + 60.0) < 0.5, "after t60 the head is 60 dB down (dB)", db);
+}
+
 void setT60MatchesConfigure() {
     auto p = smallDrum();
     p.t60 = 0.4;
@@ -1436,6 +1452,7 @@ int main() {
     stiffFloatStaysStable();
     stiffModesMatchTheory();
     realTimePathDoesNotAllocate();
+    t60IsSixtyDecibels();
     setT60MatchesConfigure();
     tinyGridsStayStable();
     retuneKeepsTheGrid();

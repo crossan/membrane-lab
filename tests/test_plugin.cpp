@@ -393,6 +393,13 @@ int main() {
     check(std::strcmp(exciterText, "Bow") == 0 && params->text_to_value(plugin, exciterId, "Mallet + Bow", &exciterBack) &&
               exciterBack == 2.0,
           "Exciter reads Mallet, Bow, Mallet + Bow", exciterBack);
+    // Decay keeps its stored value (saved projects sound the same) and shows
+    // the true time to fall by 60 dB, half of it.
+    char decayText[32] = {};
+    double decayBack = -1;
+    params->value_to_text(plugin, 2, 1.5, decayText, sizeof(decayText));
+    check(std::strcmp(decayText, "0.75 s") == 0 && params->text_to_value(plugin, 2, "2 s", &decayBack) && decayBack == 4.0,
+          "Decay shows the true 60 dB time: stored 1.5 is 0.75 s", decayBack);
     auto bowNote = [&](const clap_event_header* on, const clap_event_header* off, const clap_event_header* expression) {
         const clap_plugin* p = create();
         const auto* pp = static_cast<const clap_plugin_params*>(p->get_extension(p, CLAP_EXT_PARAMS));

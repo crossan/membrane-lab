@@ -318,6 +318,9 @@ bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, 
     case kHardness:
         std::snprintf(display, size, "%.2g", std::pow(10.0, value)); // K in N/m^alpha
         break;
+    case kDecay: // the true time to fall by 60 dB, not the stored value
+        std::snprintf(display, size, "%.3g s", decaySeconds(value));
+        break;
     case kStrike:
     case kPickup:
     case kMarblePos:
@@ -421,6 +424,7 @@ bool MembranePlugin::paramsTextToValue(clap_id id, const char* display, double* 
     double v = std::strtod(display, &end);
     if (end == display) return false;
     if (id == kHardness) v = v > 0 ? std::log10(v) : kParams[id].min;
+    if (id == kDecay) v = v / decaySeconds(1.0);
     if ((id == kStrike || id == kPickup || id == kMarblePos || id == kActPos || id == kBowPos || id == kSnarePos) && std::strchr(display, '%'))
         v /= 100.0;
     *value = std::clamp(v, kParams[id].min, kParams[id].max);

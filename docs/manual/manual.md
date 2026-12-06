@@ -90,7 +90,7 @@ ringing drum alone. All others apply at once, even to a ringing drum.
 | --- | --- | --- | --- |
 | Size | 5–30 cm (radius) | 15 cm | Bigger is lower and fuller. |
 | Tension | 50–300 m/s | 100 m/s | How tight the head is, as the speed waves cross it. Higher is higher in pitch. |
-| Decay | 0.05–10 s | 1.5 s | How long it rings (time to fall by 60 dB). |
+| Decay | 0.025–5 s | 0.75 s | How long it rings: the time to fall by 60 dB. |
 | HF Damping | 0–10 | 1 | How much faster high overtones die than low ones. Higher sounds duller and softer. |
 | Stiffness | 0–2 m²/s | 0 | Bending stiffness. Higher stretches the overtones apart: more metallic and bell-like. |
 | Stretch | 0–100% | 0% | Hard hits raise the tension, so they start sharp and glide down. About 22% is a real Mylar head; 100% is exaggerated. See the Stretch appendix. |
@@ -270,14 +270,14 @@ second, so idle instances cost almost nothing.
 
 ## Things to try
 
-- **Kettledrum:** Size 30 cm, Tension 150 m/s, Decay 4 s, Shell Depth 40 cm,
+- **Kettledrum:** Size 30 cm, Tension 150 m/s, Decay 2 s, Shell Depth 40 cm,
   Strike Position 70%. The shell lifts the fundamental into a clearer pitch.
-- **Ported kick:** Size 20 cm, Tension 60 m/s, Decay 0.6 s, Shell Depth
+- **Ported kick:** Size 20 cm, Tension 60 m/s, Decay 0.3 s, Shell Depth
   35 cm, Port Size 5 cm, Port Mic 50%, Strike Position 0%, Mallet Mass 40 g,
   Hit Speed 6 m/s.
 - **Boing:** Tension 60 m/s, Stretch 100%, Strike Position 0%, Mallet Mass
   30 g, Hit Speed 10 m/s. Hard hits leap up in pitch and glide down.
-- **Gong-like:** Stiffness 1–2 m²/s, HF Damping 0, Decay 8 s.
+- **Gong-like:** Stiffness 1–2 m²/s, HF Damping 0, Decay 4 s.
 - **Rattle:** Marble Mass 5 g, then hit hard. Tilt it 20° and it rolls to
   the rim and rattles there.
 - **Drum as a speaker:** Actuator Drive 10 N, Preload 2 mm, then send a bass
@@ -292,14 +292,14 @@ second, so idle instances cost almost nothing.
   Bow Force 15 N, Bow Speed 0.4 m/s, Bow Rod Mass 10 g, Bend Range 12.
   Hold a note and bend it up, as a player presses the head.
 - **Roar:** Exciter Bow, Size 30 cm, Tension 70 m/s, Shell Depth 40 cm,
-  Bow Rod Mass 30 g, Bow Force 30 N, Bow Speed 0.6 m/s, Decay 3 s.
-- **Bowed gong:** Exciter Bow, Stiffness 1.5 m²/s, HF Damping 0, Decay 8 s,
+  Bow Rod Mass 30 g, Bow Force 30 N, Bow Speed 0.6 m/s, Decay 1.5 s.
+- **Bowed gong:** Exciter Bow, Stiffness 1.5 m²/s, HF Damping 0, Decay 4 s,
   Bow Position 50%. Let go and it rings on.
 - **A row of drums:** Exciter Bow, Size Tracking 100%, Key Tracking 0%:
   each key bows a different size of drum.
 - **Bow by hand:** Exciter Bow, then hold B on the head and draw circles:
   faster circles, louder and higher; slow ones creak.
-- **Snare drum:** Size 18 cm, Tension 110 m/s, Decay 1 s, Shell Depth
+- **Snare drum:** Size 18 cm, Tension 110 m/s, Decay 0.5 s, Shell Depth
   14 cm, Hardness 1e+09, Snare Press 4 N.
 - **Loose sizzle:** the snare drum with Snare Press 0.5 N and 16 strands.
   **Choked:** Snare Press 20 N.

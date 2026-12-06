@@ -50,7 +50,7 @@ it for each package, so reports name the build.
 | --- | --- | --- | --- |
 | Size | 5–30 cm radius | 15 cm | at once |
 | Tension | 50–300 m/s wave speed | 100 m/s | at once |
-| Decay | 0.05–10 s (T60) | 1.5 s | at once |
+| Decay | 0.025–5 s, the time to fall by 60 dB (stored as twice that: see below) | 0.75 s | at once |
 | HF Damping | 0–10 ×10⁻³ m²/s | 1 | at once |
 | Stiffness | 0–2 m²/s (κ) | 0 | at once |
 | Stretch | 0–100% (21.5% ≈ Mylar, 100% = 100× Mylar) | 0% | at once |
@@ -94,6 +94,12 @@ it for each package, so reports name the build.
 | Wire Decay | 0.05–2 s | 0.3 s | at once |
 | Snare Position | −80% to 80% of the radius, across the wires | 0% | at once (moves them) |
 | Snare Angle | 0–180° from the strike line | 90° | at once (turns them) |
+
+Decay is stored as twice its time to fall by 60 dB, and shown as the true
+time: up to 0.4.0 the head's loss was set as if Decay were twice what it
+said, so the head fell by 60 dB in half the time shown. Keeping the stored
+value keeps saved projects, presets and automation sounding exactly as
+before (checked bit for bit against 0.4.0); only the number shown changed.
 
 "At once" applies even while the head rings, so Size and Tension bend the
 pitch of a ringing drum, as pressing on a real head does. When the grid can

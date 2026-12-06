@@ -104,7 +104,11 @@ struct ParamSpec {
 inline constexpr ParamSpec kParams[kParamCount] = {
     {kSize, "Size", "Head", 5.0, 30.0, 15.0, Applies::Live},               // radius, cm
     {kTension, "Tension", "Head", 50.0, 300.0, 100.0, Applies::Live},      // wave speed, m/s
-    {kDecay, "Decay", "Head", 0.05, 10.0, 1.5, Applies::Live},             // t60, s
+    // Stored as twice the time to fall by 60 dB: until 0.4.0 the head fell by
+    // 60 dB in half the time Decay said. Saved projects and automation keep
+    // their values and so their sound; the plugin shows the true time,
+    // decaySeconds() (0.025-5 s, 0.75 s by default).
+    {kDecay, "Decay", "Head", 0.05, 10.0, 1.5, Applies::Live},
     {kHfDamping, "HF Damping", "Head", 0.0, 10.0, 1.0, Applies::Live},     // sigma1, 1e-3 m^2/s
     {kStiffness, "Stiffness", "Head", 0.0, 2.0, 0.0, Applies::Live},       // kappa, m^2/s
     {kStrike, "Strike Position", "Mallet", 0.0, 0.95, 0.4, Applies::NextHit}, // fraction of radius from centre
@@ -170,6 +174,9 @@ inline constexpr ParamSpec kParams[kParamCount] = {
     {kSnareAngle, "Snare Angle", "Snares", 0.0, 180.0, 90.0, Applies::Live},    // degrees from the strike line, the way they run
 };
 
+// Decay's stored value to the head's time to fall by 60 dB, s; see kParams.
+constexpr double decaySeconds(double stored) { return 0.5 * stored; }
+
 class DrumEngine {
 public:
     DrumEngine() {
@@ -224,7 +231,7 @@ public:
         values_[id] = value;
         if (kParams[id].applies == Applies::NextHit || !active()) return;
         switch (id) {
-        case kDecay: live().setT60(value); break;
+        case kDecay: live().setT60(decaySeconds(value)); break;
         case kPickup:
         case kPickupAngle:
         case kPickupSpread: applyPickup(); break;
@@ -519,7 +526,7 @@ public:
         MembraneParams p;
         p.radius = radius();
         p.waveSpeed = waveSpeedAt(pitch());
-        p.t60 = values_[kDecay];
+        p.t60 = decaySeconds(values_[kDecay]);
         p.hfDamping = values_[kHfDamping] * 1e-3;
         p.bendingStiffness = values_[kStiffness];
         p.stretchModulus = stretchModulusFor(values_[kStretch]);

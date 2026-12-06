@@ -18,6 +18,9 @@ about anything that sounds wrong, crashes, or is confusing.
   note needed.
 - **The head now moves in Logic** too, not only in Bitwig. Logic never told
   Membrane its window was showing, so the head stayed still.
+- **Decay now tells the truth.** The head fell by 60 dB in half the time
+  Decay showed. It still sounds exactly the same, saved projects included,
+  but Decay now shows the real time: half the number it showed before.
 
 Version 0.3.0 brought the window, and 0.2.0 the bow, Size Tracking and the
 safety limiter; the manual covers them.
