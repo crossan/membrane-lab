@@ -96,6 +96,11 @@ const char* unitOf(uint32_t id) {
     case kBowAngle: return "deg";
     case kBowRod: return "g";
     case kSizeTrack: return "%";
+    case kSnarePress:
+    case kSnareTension: return "N";
+    case kSnareWidth: return "cm";
+    case kSnareDecay: return "s";
+    case kSnareAngle: return "deg";
     case kGlide: return "ms";
     case kBendRange: return "st";
     default: return "";
@@ -209,6 +214,7 @@ clap_process_status MembranePlugin::process(const clap_process* process) noexcep
     FlushDenormals ftz;
     pullParamsFromMainThread();
     applyEdits(process->out_events);
+    engine_.setHandBow(handHeld_.load(std::memory_order_relaxed), handSpeed_.load(std::memory_order_relaxed));
 
     const uint32_t frames = process->frames_count;
     if (process->audio_outputs_count < 1 || process->audio_outputs[0].channel_count < 2) return CLAP_PROCESS_ERROR;
@@ -289,7 +295,7 @@ bool MembranePlugin::paramsInfo(uint32_t index, clap_param_info* info) const noe
     std::memset(info, 0, sizeof(*info));
     info->id = s.id;
     info->flags = CLAP_PARAM_IS_AUTOMATABLE;
-    if (index == kRootKey || index == kBendRange || index == kExciter) info->flags |= CLAP_PARAM_IS_STEPPED; // whole notes, choices
+    if (index == kRootKey || index == kBendRange || index == kExciter || index == kSnareStrands) info->flags |= CLAP_PARAM_IS_STEPPED; // whole notes, choices
     if (index == kExciter) info->flags |= CLAP_PARAM_IS_ENUM;
     info->cookie = nullptr;
     std::snprintf(info->name, sizeof(info->name), "%s", s.name);
@@ -317,7 +323,18 @@ bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, 
     case kMarblePos:
     case kActPos:
     case kBowPos:
+    case kSnarePos:
         std::snprintf(display, size, "%.0f%%", value * 100.0);
+        break;
+    case kSnarePress:
+        if (value <= 0.0) std::snprintf(display, size, "off");
+        else std::snprintf(display, size, "%.3g N", value);
+        break;
+    case kSnareStrands:
+        std::snprintf(display, size, "%.0f", value);
+        break;
+    case kSnareAngle:
+        std::snprintf(display, size, "%.0f deg", value);
         break;
     case kExciter:
         std::snprintf(display, size, "%s", kExciterNames[std::clamp(static_cast<int>(std::lround(value)), 0, 2)]);
@@ -390,7 +407,7 @@ bool MembranePlugin::paramsTextToValue(clap_id id, const char* display, double* 
     if ((id == kShellDepth && std::strncmp(display, "open", 4) == 0) ||
         (id == kPortSize && std::strncmp(display, "sealed", 6) == 0) ||
         ((id == kMarbleMass || id == kActDrive) && std::strncmp(display, "none", 4) == 0) ||
-        (id == kBowRod && std::strncmp(display, "bare", 4) == 0)) {
+        (id == kBowRod && std::strncmp(display, "bare", 4) == 0) || (id == kSnarePress && std::strncmp(display, "off", 3) == 0)) {
         *value = 0.0;
         return true;
     }
@@ -404,7 +421,7 @@ bool MembranePlugin::paramsTextToValue(clap_id id, const char* display, double* 
     double v = std::strtod(display, &end);
     if (end == display) return false;
     if (id == kHardness) v = v > 0 ? std::log10(v) : kParams[id].min;
-    if ((id == kStrike || id == kPickup || id == kMarblePos || id == kActPos || id == kBowPos) && std::strchr(display, '%'))
+    if ((id == kStrike || id == kPickup || id == kMarblePos || id == kActPos || id == kBowPos || id == kSnarePos) && std::strchr(display, '%'))
         v /= 100.0;
     *value = std::clamp(v, kParams[id].min, kParams[id].max);
     return true;
@@ -498,7 +515,11 @@ void MembranePlugin::guiDestroy() noexcept {
 }
 
 bool MembranePlugin::guiSetParent(const clap_window* window) noexcept {
-    return editor_ && window && editor_->attach(window->cocoa);
+    if (!editor_ || !window || !editor_->attach(window->cocoa)) return false;
+    // Shown from here: some hosts never call show() (clap-wrapper's Audio
+    // Unit view, so Logic), and the head would not move.
+    guiShow();
+    return true;
 }
 
 bool MembranePlugin::guiGetSize(uint32_t* width, uint32_t* height) noexcept {
@@ -543,6 +564,12 @@ void MembranePlugin::edit(uint32_t id, double value) {
 void MembranePlugin::endEdit(uint32_t id) {
     edits_.push({Edit::End, id, 0.0});
     if (_host.canUseParams()) _host.paramsRequestFlush();
+}
+
+void MembranePlugin::handBow(bool held, double speed) {
+    handSpeed_.store(speed, std::memory_order_relaxed);
+    handHeld_.store(held, std::memory_order_relaxed);
+    if (held) _host.requestProcess(); // a sleeping drum: the host may have stopped calling process()
 }
 
 const HeadPicture* MembranePlugin::newPicture() { return pictures_.fetch() ? &pictures_.front() : nullptr; }

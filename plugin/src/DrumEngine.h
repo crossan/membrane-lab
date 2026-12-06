@@ -78,6 +78,13 @@ enum ParamId : uint32_t {
     kBowAngle = 36,
     kBowRod = 37,
     kSizeTrack = 38,
+    kSnarePress = 39,
+    kSnareStrands = 40,
+    kSnareWidth = 41,
+    kSnareTension = 42,
+    kSnareDecay = 43,
+    kSnarePos = 44,
+    kSnareAngle = 45,
     kParamCount
 };
 
@@ -152,6 +159,15 @@ inline constexpr ParamSpec kParams[kParamCount] = {
     {kBowRod, "Bow Rod Mass", "Bow", 0.0, 50.0, 5.0, Applies::Live},    // g
     // Semitones per key, in %, by changing the head's size: higher notes, smaller drums.
     {kSizeTrack, "Size Tracking", "Pitch", 0.0, 100.0, 0.0, Applies::Live},
+    // Snare wires across the head: strands of wire pressed against it, which buzz when the
+    // head throws them off. Press is how hard the strainer holds them on; 0 = no snares.
+    {kSnarePress, "Snare Press", "Snares", 0.0, 20.0, 0.0, Applies::Live},       // N, all the wires together
+    {kSnareStrands, "Snare Strands", "Snares", 4.0, 24.0, 8.0, Applies::Live},   // how many wires
+    {kSnareWidth, "Snare Width", "Snares", 2.0, 15.0, 7.0, Applies::Live},       // cm, the band of wires
+    {kSnareTension, "Wire Tension", "Snares", 5.0, 100.0, 30.0, Applies::Live},  // N, each wire
+    {kSnareDecay, "Wire Decay", "Snares", 0.05, 2.0, 0.3, Applies::Live},        // s, the wires ringing on their own
+    {kSnarePos, "Snare Position", "Snares", -0.8, 0.8, 0.0, Applies::Live},      // the band's middle from the centre, across it
+    {kSnareAngle, "Snare Angle", "Snares", 0.0, 180.0, 90.0, Applies::Live},    // degrees from the strike line, the way they run
 };
 
 class DrumEngine {
@@ -180,6 +196,7 @@ public:
         applyMarble();
         applyActuator(true);
         applyBow(true);
+        applySnares();
         bowEase_ = 1.0 - std::exp(-1.0 / (kBowEaseTime * sampleRate_));
         bowForce_ = bowSpeed_ = 0.0;
         limitGain_ = 1.0f;
@@ -201,7 +218,8 @@ public:
     void setParam(uint32_t id, double value) {
         if (id >= kParamCount) return;
         value = std::clamp(value, kParams[id].min, kParams[id].max);
-        if (id == kRootKey || id == kBendRange || id == kExciter) value = std::round(value); // whole semitones, choices
+        if (id == kRootKey || id == kBendRange || id == kExciter || id == kSnareStrands)
+            value = std::round(value); // whole semitones, choices, wires
         if (values_[id] == value) return;
         values_[id] = value;
         if (kParams[id].applies == Applies::NextHit || !active()) return;
@@ -240,6 +258,13 @@ public:
         case kBowPos:
         case kBowAngle: applyBow(true); break;
         case kBowRod: applyBow(false); break;
+        case kSnarePress:
+        case kSnareStrands:
+        case kSnareWidth:
+        case kSnareTension:
+        case kSnareDecay:
+        case kSnarePos:
+        case kSnareAngle: applySnares(); break;
         case kKeyTrack:
         case kSizeTrack:
         case kRootKey: // retune at once, no glide: a setting, not a note
@@ -311,6 +336,13 @@ public:
     }
 
     int heldNotes() const { return heldCount_; }
+    // A hand on the bow in the window: while held, the bow presses with Bow
+    // Force (or a note's force, if more) and draws at `speed` m/s, the speed
+    // the hand moves it. Audio thread, at the start of a block.
+    void setHandBow(bool held, double speed) {
+        handHeld_ = held;
+        handSpeed_ = std::clamp(speed, 0.0, 2.0);
+    }
     // The bow's force (N) and speed (m/s) now, eased towards what the notes ask.
     double bowForce() const { return bowForce_; }
     double bowSpeed() const { return bowSpeed_; }
@@ -457,6 +489,7 @@ public:
             std::fill(std::begin(p.u), std::end(p.u), 0.0f);
             p.cells = 0;
             p.marbleOn = false;
+            p.snareBuzz = 0;
             return;
         }
         const CircularMembrane<float>& head = *heads_[live_];
@@ -469,6 +502,8 @@ public:
         p.marbleOn = marble.on();
         p.marbleX = static_cast<float>(marble.x());
         p.marbleY = static_cast<float>(marble.y());
+        const auto& wires = scene_->snares();
+        p.snareBuzz = wires.on() && wires.touches() > 0 ? static_cast<float>(wires.apart()) / wires.touches() : 0.0f;
     }
     // The lowest gain the safety limiter has applied since the last call: 1
     // if it never acted. For tests.
@@ -635,10 +670,14 @@ private:
 
     // What the notes ask of the bow: force (N), 0 with no key held, and speed (m/s).
     double bowForceWanted() const {
-        if (heldCount_ == 0) return 0.0;
-        return values_[kBowForce] * (pressure_ >= 0.0 ? pressure_ : std::max(held_[heldCount_ - 1].velocity, 0.02));
+        const double hand = handHeld_ ? values_[kBowForce] : 0.0;
+        if (heldCount_ == 0) return hand;
+        return std::max(hand, values_[kBowForce] * (pressure_ >= 0.0 ? pressure_ : std::max(held_[heldCount_ - 1].velocity, 0.02)));
     }
-    double bowSpeedWanted() const { return values_[kBowSpeed] * (brightness_ >= 0.0 ? 2.0 * brightness_ : 1.0); }
+    double bowSpeedWanted() const {
+        if (handHeld_) return handSpeed_;
+        return values_[kBowSpeed] * (brightness_ >= 0.0 ? 2.0 * brightness_ : 1.0);
+    }
 
     // One sample nearer what the notes ask: pressing on, lifting and MIDI's
     // steps all ease in over a few ms, so none clicks.
@@ -665,6 +704,24 @@ private:
         }
         held_[heldCount_++] = n;
         pressure_ = brightness_ = -1.0; // until this note sends its own
+    }
+
+    // The snares from their settings, or none when Snare Press is 0. Wires
+    // already on keep moving as they were.
+    void applySnares() {
+        if (values_[kSnarePress] <= 0.0) {
+            scene_->removeSnares();
+            return;
+        }
+        SnareParams s;
+        s.press = values_[kSnarePress];
+        s.strands = static_cast<int>(std::lround(values_[kSnareStrands]));
+        s.width = values_[kSnareWidth] * 1e-2;
+        s.tension = values_[kSnareTension];
+        s.t60 = values_[kSnareDecay];
+        s.offset = values_[kSnarePos];
+        s.angle = values_[kSnareAngle] * kDegree;
+        scene_->setSnares(s);
     }
 
     // Put the marble where Marble Position and Angle say, or take it away.
@@ -769,6 +826,8 @@ private:
     HeldNote held_[kMaxHeld] = {};
     int heldCount_ = 0;
     double pressure_ = -1.0, brightness_ = -1.0; // the newest note's, 0..1; -1 until it sends one
+    bool handHeld_ = false; // the window's hand on the bow
+    double handSpeed_ = 0.0;
     double bowForce_ = 0.0, bowSpeed_ = 0.0;     // N, m/s, eased
     double bowEase_ = 1.0;                       // per sample
     float limitGain_ = 1.0f, limitRelease_ = 1.0f, minLimitGain_ = 1.0f;

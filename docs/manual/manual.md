@@ -25,13 +25,16 @@ The window is laid out the way sound moves through the drum:
 - **Centre, the membrane:** the head seen from above, with everything on it
   where it sits: the mallet's strike point (M) and the line it strikes
   along, the bow (B), the actuator (A), the marble and the two pickups
-  (L and R). **Drag them to move them.** While the drum sounds, the head
+  (L and R). **Drag them to move them.** With the bow on, dragging B also
+  **plays** it, as fast as you move it. The snares, when on, are drawn as
+  lines across the head that light up as they buzz: drag S to move them
+  across, ↻ to turn them. While the drum sounds, the head
   shows its own motion: light where it bulges up, dark where it dips. A
   marble on a tilted drum shows where it has rolled. Beside it are the head's
   size, tension and pitch now, which notes and tracking change. Below it
   are the Head, Pitch, and Body and marble controls.
-- **Right, the output** (teal): the pickups, the port mic, Output Gain,
-  meters, and a light that shows when the safety limiter acts.
+- **Right, the output** (teal): the pickups, the port mic, the snares,
+  Output Gain, meters, and a light that shows when the safety limiter acts.
 
 Every value is shown in its unit (centimetres, metres per second, grams,
 milliseconds). **Knobs:** drag up or down (hold Shift for fine changes),
@@ -184,6 +187,30 @@ a keyboard with aftertouch, **pressure** takes over once you press: press
 harder for more, ease off to lift the bow. **Slide** (MPE Y) sets the bow's
 speed and **pitch** (MPE X) still tunes the head. See the Bow appendix.
 
+You can also bow **with the mouse**: with Exciter on Bow or Mallet + Bow,
+hold the bow's marker (B) on the head and move it. The bow presses with Bow
+Force and draws as fast as you move: Bow Speed is the speed when you move it
+one radius a second. Hold still and it stops; let go and it lifts. No note
+is needed.
+
+### Snares
+
+| Parameter | Range | Default | What it does |
+| --- | --- | --- | --- |
+| Snare Press | off, or up to 20 N | off | How hard the wires are pressed onto the head, all together. Raise it above 0 to put snares on. Light: a loose, long sizzle. Firm: a short, crisp one. |
+| Snare Strands | 4–24 | 8 | How many wires. |
+| Snare Width | 2–15 cm | 7 cm | How wide the band of wires is. |
+| Wire Tension | 5–100 N | 30 N | How tightly each wire is stretched. |
+| Wire Decay | 0.05–2 s | 0.3 s | How long the wires ring on their own once thrown off. |
+| Snare Position | −80% to 80% of the radius | 0% | Where the band sits, from the centre, across the wires. |
+| Snare Angle | 0–180° | 90° | Which way the wires run, from the strike line. |
+
+Snare wires are coiled wires stretched across a drum's head and pressed
+against it. A hit throws them off and they slap back, many times: the buzz.
+They also damp the head, so a drum with snares rings shorter. They follow
+the head as notes and Size Tracking change its size. See the Snares
+appendix.
+
 ### Output and Quality
 
 | Parameter | Range | Default | What it does |
@@ -213,6 +240,8 @@ use too:
   playing.
 - Stiffness and Stretch each roughly double the cost of each point. The
   budget takes that into account and uses fewer points.
+- Snares add about a third to two thirds again, more with more strands.
+  The budget doesn't count them.
 - Lower the budget if you run many instances; raise it for the most
   detailed sound from big drums.
 
@@ -268,6 +297,14 @@ second, so idle instances cost almost nothing.
   Bow Position 50%. Let go and it rings on.
 - **A row of drums:** Exciter Bow, Size Tracking 100%, Key Tracking 0%:
   each key bows a different size of drum.
+- **Bow by hand:** Exciter Bow, then hold B on the head and draw circles:
+  faster circles, louder and higher; slow ones creak.
+- **Snare drum:** Size 18 cm, Tension 110 m/s, Decay 1 s, Shell Depth
+  14 cm, Hardness 1e+09, Snare Press 4 N.
+- **Loose sizzle:** the snare drum with Snare Press 0.5 N and 16 strands.
+  **Choked:** Snare Press 20 N.
+- **Rattling tom:** Size 25 cm, Tension 80 m/s, Snare Press 1 N, Snare
+  Width 3 cm, Snare Position 60%: a few wires near the edge.
 
 ## Appendices
 
@@ -279,3 +316,4 @@ These explain the more unusual parts in more depth:
 - [The marble and tilt](appendix-marble.md)
 - [The actuator](appendix-actuator.md)
 - [The bow](appendix-bow.md)
+- [The snares](appendix-snares.md)

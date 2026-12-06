@@ -93,6 +93,9 @@ void audioThreadDoesNotAllocate() {
         e.noteOff(67, 2);
         e.noteOff(60, 1, 7);
         for (int b = 0; b < 10; ++b) e.render(l.data(), r.data(), 256);
+        e.setHandBow(true, 0.5); // the window's hand on the bow
+        for (int b = 0; b < 4; ++b) e.render(l.data(), r.data(), 256);
+        e.setHandBow(false, 0.0);
         e.choke();
     }
     const long made = g_allocations.load() - before;
@@ -878,6 +881,57 @@ void safetyLimiter() {
     check(after > 0.999f, "and the limiter lets go once it has passed (gain)", after);
 }
 
+// Snare Press puts the snares on; a hit throws them off the head and they
+// buzz; a new grid or size keeps them on; Press 0 takes them away.
+void snaresInTheDrum() {
+    DrumEngine e;
+    e.activate(48000.0);
+    check(!e.scene()->snares().on(), "no snares by default", 0);
+    e.setParam(membrane::kSnareStrands, 7.6);
+    check(e.param(membrane::kSnareStrands) == 8.0, "Snare Strands is a whole number", e.param(membrane::kSnareStrands));
+    e.setParam(membrane::kSnarePress, 4.0);
+    const int touches = e.scene()->snares().touches();
+    check(e.scene()->snares().on() && touches > 50, "Snare Press puts them on (touch points)", touches);
+    e.noteOn(1.0);
+    std::vector<float> l(64), r(64);
+    int apart = 0;
+    bool finite = true;
+    for (int b = 0; b < 48000 / 64; ++b) {
+        e.render(l.data(), r.data(), 64);
+        apart = std::max(apart, e.scene()->snares().apart());
+        finite = finite && std::isfinite(l[0]) && std::isfinite(r[0]);
+    }
+    check(finite && apart > touches / 4, "a hit throws the wires off the head (most at once)", apart);
+    // Moved and turned while ringing, a new grid, a note that resizes the head.
+    e.noteOn(1.0);
+    e.setParam(membrane::kSnarePos, 0.5);
+    e.setParam(membrane::kSnareAngle, 30.0);
+    e.setParam(membrane::kSnareStrands, 24.0);
+    e.setParam(membrane::kSize, 25.0);
+    e.setParam(membrane::kSizeTrack, 100.0);
+    e.noteOn(1.0, 72);
+    const auto after = renderSeconds(e, 0.3);
+    check(e.scene()->snares().on() && e.scene()->snares().touches() > 0 && std::isfinite(peakOf(after)) && peakOf(after) < 1.0,
+          "they stay on through moves, new grids and sizes, finite", peakOf(after));
+    e.setParam(membrane::kSnarePress, 0.0);
+    check(!e.scene()->snares().on(), "Snare Press 0 takes them away", 0);
+}
+
+// A hand on the bow marker plays the bow with no note: Bow Force, at the
+// hand's speed; letting go lifts it.
+void handBowPlays() {
+    DrumEngine e;
+    e.activate(48000.0);
+    e.setParam(membrane::kExciter, 1.0);
+    e.setHandBow(true, 0.4);
+    const auto bowed = renderSeconds(e, 0.5);
+    check(rms(bowed, 12000, 12000) > 1e-3 && std::fabs(e.bowForce() - 10.0) < 1e-3 && std::fabs(e.bowSpeed() - 0.4) < 1e-3,
+          "a hand on the bow plays it with no note (rms)", rms(bowed, 12000, 12000));
+    e.setHandBow(false, 0.0);
+    renderSeconds(e, 0.1);
+    check(e.bowForce() == 0.0, "letting go lifts it", e.bowForce());
+}
+
 int main() {
     defaultHitLevel();
     safetyLimiter();
@@ -901,6 +955,8 @@ int main() {
     sizeTrackingFollowsNotes();
     fallsAsleepAfterDecay();
     anySampleRate();
+    snaresInTheDrum();
+    handBowPlays();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);
     return failures ? 1 : 0;
 }

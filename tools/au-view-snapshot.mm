@@ -9,6 +9,7 @@
 #import <AudioToolbox/AUCocoaUIView.h>
 
 #include <cstdio>
+#include <vector>
 
 int main(int argc, char** argv) {
     if (argc < 2) {
@@ -42,7 +43,26 @@ int main(int argc, char** argv) {
         window.releasedWhenClosed = NO; // ARC owns it
         window.contentView = view;
         [window orderFront:nil];
-        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.5]];
+        // Play a note for a second, as a host would, with the window's timer
+        // running: the head should be drawn moving.
+        MusicDeviceMIDIEvent(unit, 0x90, 60, 127, 0);
+        constexpr UInt32 frames = 512;
+        std::vector<float> left(frames), right(frames);
+        AudioBufferList* list = (AudioBufferList*)malloc(sizeof(AudioBufferList) + sizeof(AudioBuffer));
+        AudioTimeStamp stamp{};
+        stamp.mFlags = kAudioTimeStampSampleTimeValid;
+        for (int b = 0; b < 48000 / int(frames); ++b) {
+            list->mNumberBuffers = 2;
+            list->mBuffers[0] = {1, frames * 4, left.data()};
+            list->mBuffers[1] = {1, frames * 4, right.data()};
+            AudioUnitRenderActionFlags flags = 0;
+            AudioUnitRender(unit, &flags, &stamp, 0, frames, list);
+            stamp.mSampleTime += frames;
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:frames / 48000.0]];
+            if (b == 20) break; // early, while it rings
+        }
+        free(list);
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
         NSBitmapImageRep* rep = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
         [view cacheDisplayInRect:view.bounds toBitmapImageRep:rep];
         [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithUTF8String:argv[1]]

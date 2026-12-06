@@ -87,6 +87,13 @@ it for each package, so reports name the build.
 | Bow Angle | 0–360° from the strike line | 0° | at once (moves it there) |
 | Bow Rod Mass | 0 (bare head) – 50 g | 5 g | at once |
 | Size Tracking | 0–100% of a semitone per key | 0% | at once |
+| Snare Press | 0 (off) – 20 N, all the wires together | 0 | at once (puts them on or takes them off) |
+| Snare Strands | 4–24 | 8 | at once |
+| Snare Width | 2–15 cm | 7 cm | at once |
+| Wire Tension | 5–100 N, each wire | 30 N | at once |
+| Wire Decay | 0.05–2 s | 0.3 s | at once |
+| Snare Position | −80% to 80% of the radius, across the wires | 0% | at once (moves them) |
+| Snare Angle | 0–180° from the strike line | 90° | at once (turns them) |
 
 "At once" applies even while the head rings, so Size and Tension bend the
 pitch of a ringing drum, as pressing on a real head does. When the grid can

@@ -7,19 +7,20 @@ about anything that sounds wrong, crashes, or is confusing.
 
 ## New in this version
 
-- **Membrane has its own window.** Exciters on the left, the drum head in
-  the centre, the output on the right, every value in its unit. The head is
-  drawn from above and moves as it sounds, light where it bulges and dark
-  where it dips. The mallet, bow, actuator, marble and pickups sit on it
-  where they are: **drag them to move them.** Knobs: drag up or down (Shift
-  for fine), scroll, or double-click for the default. Grid Budget, the CPU
-  setting, is now in the window's **Settings** menu. See "The window" in
-  the manual.
-- In Logic, the window replaces the list of sliders. You can still see that
-  list by choosing **Controls** in the plug-in window's View menu.
+- **Snares.** Snare wires across the head, which buzz when a hit throws
+  them off. Raise **Snare Press** (in the new Snares panel, on the right)
+  to put them on: light for a loose sizzle, firm for a short, crisp buzz.
+  On the head they are drawn as lines that light up as they buzz; drag
+  **S** to move them across and **↻** to turn them. See "Snares" and the
+  Snares appendix in the manual.
+- **Bow with the mouse**, as you asked: with Exciter on Bow, hold the bow's
+  marker (B) on the head and move it. It bows as fast as you move it, no
+  note needed.
+- **The head now moves in Logic** too, not only in Bitwig. Logic never told
+  Membrane its window was showing, so the head stayed still.
 
-Version 0.2.0 brought the bow, Size Tracking and the safety limiter; the
-manual covers them.
+Version 0.3.0 brought the window, and 0.2.0 the bow, Size Tracking and the
+safety limiter; the manual covers them.
 
 If you installed an earlier version, follow "Updating" below.
 
@@ -93,7 +94,10 @@ selector in the device's header.
 
 To try the bow, set **Exciter** to **Bow** and hold a note: the drum sounds
 for as long as you hold it. On an MPE controller, pressure sets how hard the
-bow presses and sliding your finger up and down sets its speed.
+bow presses and sliding your finger up and down sets its speed. Or drag the
+bow's marker (B) around the head.
+
+To try the snares, raise **Snare Press** to about 4 N and play.
 
 ## What would help most
 

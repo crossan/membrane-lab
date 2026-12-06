@@ -14,6 +14,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cmath>
 #include <cstring>
 #include <dlfcn.h>
 #include <string>
@@ -174,9 +175,58 @@ int main(int argc, char** argv) {
             if (e->type == CLAP_EVENT_PARAM_VALUE && decay) ++values;
             if (e->type == CLAP_EVENT_PARAM_GESTURE_END && decay) ++ends;
         }
-        const bool ok = flushRequested && begins == 1 && values == 2 && ends == 1 && after > before;
+        bool ok = flushRequested && begins == 1 && values == 2 && ends == 1 && after > before;
         std::printf("%s  dragging Decay: %g -> %g s; host got begin %d, values %d, end %d; flush requested %d\n", ok ? "PASS" : "FAIL",
                     before, after, begins, values, ends, int(flushRequested));
+
+        // Bow by hand: Exciter to Bow, no note, and drag the bow marker round
+        // in circles. It should sound while it moves and stop when let go.
+        {
+            clap_event_note off{};
+            off.header = {sizeof(off), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_OFF, 0};
+            off.note_id = -1;
+            off.key = 60;
+            auto bow = paramEvent(32, 1.0), pos = paramEvent(35, 0.5);
+            InEvents change;
+            change.events = {&off.header, &bow.header, &pos.header};
+            block(change);
+            for (int b = 0; b < 120; ++b) block(none); // let the note's ring die away
+            auto level = [&](int blocks) {
+                double top = 0;
+                for (int b = 0; b < blocks; ++b) {
+                    block(none);
+                    for (float s : l) top = std::max(top, double(std::fabs(s)));
+                    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.0 / 120.0]];
+                }
+                return top;
+            };
+            const double quiet = level(10);
+            [view setNeedsDisplay:YES];
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+            const NSPoint centre = NSMakePoint(522, 223); // the head's centre, view coordinates, y down
+            auto at = [&](NSEventType type, double angle) {
+                // Bow Position 50%, Angle 0: on the left of the drawn head (mirrored).
+                const NSPoint q = NSMakePoint(centre.x - 65 * std::cos(angle), centre.y - 65 * std::sin(angle));
+                NSEvent* e = [NSEvent mouseEventWithType:type location:NSMakePoint(q.x, h - q.y) modifierFlags:0 timestamp:0
+                                            windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+                if (type == NSEventTypeLeftMouseDown) [view mouseDown:e];
+                else if (type == NSEventTypeLeftMouseDragged) [view mouseDragged:e];
+                else [view mouseUp:e];
+            };
+            at(NSEventTypeLeftMouseDown, 0);
+            double bowed = 0;
+            for (int i = 1; i <= 60; ++i) { // about a turn a second
+                at(NSEventTypeLeftMouseDragged, i * 2 * M_PI / 60);
+                bowed = std::max(bowed, level(2));
+            }
+            const double still = (level(30), level(10)); // held still: the bow slows and stops
+            at(NSEventTypeLeftMouseUp, 0);
+            const double after = (level(60), level(10));
+            const bool bowOk = bowed > 100 * std::max(quiet, 1e-7) && still < 0.3 * bowed && after < 0.1 * bowed;
+            std::printf("%s  bowing by dragging the bow: before %.2g, while moving %.2g, held still %.2g, let go %.2g\n",
+                        bowOk ? "PASS" : "FAIL", quiet, bowed, still, after);
+            ok = ok && bowOk;
+        }
 
         gui->destroy(plugin);
         plugin->stop_processing(plugin);

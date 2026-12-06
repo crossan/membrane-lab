@@ -49,6 +49,7 @@ NSColor* muted() { return rgb(160, 166, 174); }
 NSColor* amber() { return rgb(242, 165, 65); }
 NSColor* teal() { return rgb(79, 179, 191); }
 NSColor* stone() { return rgb(138, 144, 153); }
+NSColor* steel() { return rgb(196, 202, 210); }
 NSColor* track() { return rgb(53, 58, 65); }
 
 enum class Tint { Amber, Teal, Ink, Stone };
@@ -125,7 +126,7 @@ struct Card {
     NSRect frame;
 };
 
-enum CardId { cMallet, cBow, cActuator, cPlaying, cMembrane, cHead, cPitch, cBody, cPickups, cLevel, cCount };
+enum CardId { cMallet, cBow, cActuator, cPlaying, cMembrane, cHead, cPitch, cBody, cPickups, cSnares, cLevel, cCount };
 
 constexpr CGFloat kLeftX = 20, kLeftW = 340, kCentreX = 376, kCentreW = 508, kRightX = 900, kRightW = 300;
 constexpr CGFloat kCardH = 120;
@@ -146,7 +147,8 @@ Card kCards[cCount] = {
     {"Pitch", NSMakeRect(kCentreX, 512, kCentreW, kCardH)},
     {"Body and marble", NSMakeRect(kCentreX, 644, kCentreW, kCardH)},
     {"Pickups", NSMakeRect(kRightX, 78, kRightW, kCardH)},
-    {"Level", NSMakeRect(kRightX, 210, kRightW, 556)},
+    {"Snares", NSMakeRect(kRightX, 210, kRightW, 206)},
+    {"Level", NSMakeRect(kRightX, 428, kRightW, 338)},
 };
 
 const char* cardNote(int card) {
@@ -155,6 +157,7 @@ const char* cardNote(int card) {
     case cPitch: return "notes, bend and MPE";
     case cBody: return "air under the head, a ball on it";
     case cPickups: return "two points, left and right";
+    case cSnares: return "wires under the head";
     default: return "";
     }
 }
@@ -179,6 +182,18 @@ std::vector<Knob> makeKnobs() {
                 {kTilt, "Tilt"}, {kTiltDirection, "Downhill"}},
         Tint::Ink);
     row(cPickups, {{kPickup, "Position"}, {kPickupAngle, "Angle"}, {kPickupSpread, "Spread"}, {kPortMic, "Port Mic"}}, Tint::Teal);
+    { // two rows of four
+        const NSRect f = kCards[cSnares].frame;
+        const CGFloat w = (f.size.width - 24) / 4;
+        const std::pair<uint32_t, const char*> items[] = {{kSnarePress, "Press"},      {kSnareStrands, "Strands"}, {kSnareWidth, "Width"},
+                                                          {kSnareTension, "Tension"}, {kSnareDecay, "Decay"},    {kSnarePos, "Position"},
+                                                          {kSnareAngle, "Angle"}};
+        int i = 0;
+        for (auto [id, label] : items) {
+            ks.push_back({id, label, Tint::Ink, NSMakeRect(f.origin.x + 12 + w * (i % 4), f.origin.y + 34 + 86 * (i / 4), w, 80), cSnares});
+            ++i;
+        }
+    }
     const NSRect level = kCards[cLevel].frame;
     ks.push_back({kGain, "Output Gain", Tint::Teal, NSMakeRect(level.origin.x + 16, level.origin.y + 44, 110, 120), cLevel, true});
     // Marble knobs are stone, the marble's colour on the head.
@@ -188,7 +203,7 @@ std::vector<Knob> makeKnobs() {
 }
 
 // Things on the head that can be dragged.
-enum class HeadMark { Marble, Actuator, PickupLeft, PickupRight, Mallet, Bow, None };
+enum class HeadMark { Marble, Actuator, PickupLeft, PickupRight, Mallet, Bow, Snares, SnareTurn, None };
 
 const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
 
@@ -210,6 +225,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     float envelope_;
     float meterLeft_, meterRight_;
     int limiterHold_; // ticks the limiter light stays on
+    float snareGlow_; // how brightly the wires are drawn: their buzz, falling away
     // Dragging.
     int dragKnob_;
     HeadMark dragMarker_;
@@ -217,6 +233,10 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     int dragIdCount_;
     CGFloat dragLastY_;
     double dragValue_;
+    // A hand on the bow marker: it bows as fast as the marker moves.
+    bool handBowing_;
+    double handX_, handY_, handTime_; // the last place (units of the radius) and when (s)
+    double handRate_;                 // radii per second, smoothed
 }
 
 - (instancetype)initWithHost:(EditorHost*)host {
@@ -229,9 +249,12 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     envelope_ = 0;
     meterLeft_ = meterRight_ = 0;
     limiterHold_ = 0;
+    snareGlow_ = 0;
     dragKnob_ = -1;
     dragMarker_ = HeadMark::None;
     dragIdCount_ = 0;
+    handBowing_ = false;
+    handX_ = handY_ = handTime_ = handRate_ = 0;
     return self;
 }
 
@@ -258,6 +281,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
 // Read the plugin's values and the newest picture; redraw what changed.
 - (void)tick {
     if (!host_) return;
+    if (handBowing_) [self handMovedTo:handX_ y:handY_]; // held still: the bow slows to a stop
     bool changed = false;
     for (uint32_t i = 0; i < kParamCount; ++i) {
         values_[i] = host_->paramValue(i);
@@ -272,7 +296,9 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
         meterLeft_ = std::max(meterLeft_, picture_.peakLeft);
         meterRight_ = std::max(meterRight_, picture_.peakRight);
         if (picture_.limiterGain < 0.999f) limiterHold_ = 15;
+        snareGlow_ = std::max(snareGlow_, 4.0f * picture_.snareBuzz);
     }
+    snareGlow_ *= 0.8f;
     envelope_ *= 0.97f; // the picture's contrast follows the sound down over about a second
     meterLeft_ *= 0.85f;
     meterRight_ *= 0.85f;
@@ -338,6 +364,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     if (card == cMallet) return ex == 1;
     if (card == cBow) return ex == 0;
     if (card == cActuator) return id != kActDrive && values_[kActDrive] <= 0;
+    if (card == cSnares) return id != kSnarePress && values_[kSnarePress] <= 0;
     switch (id) {
     case kMarblePos:
     case kMarbleAngle:
@@ -356,6 +383,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     if (card == cMallet) return ex == 1 ? @"off" : @"strikes on each note";
     if (card == cBow) return ex == 0 ? @"off" : @"while a key is held";
     if (card == cActuator && values_[kActDrive] <= 0) return @"off: raise Drive";
+    if (card == cSnares && values_[kSnarePress] <= 0) return @"off: raise Press";
     return [NSString stringWithUTF8String:cardNote(card)];
 }
 
@@ -366,7 +394,8 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
         [self drawMembrane];
         return;
     }
-    const bool off = (c == cMallet && [self exciter] == 1) || (c == cBow && [self exciter] == 0);
+    const bool off = (c == cMallet && [self exciter] == 1) || (c == cBow && [self exciter] == 0) ||
+                     (c == cSnares && values_[kSnarePress] <= 0);
     text([NSString stringWithUTF8String:kCards[c].title], NSMakeRect(f.origin.x + 16, f.origin.y + 11, 200, 18), 13,
          off ? muted() : ink(), NSFontWeightSemibold);
     text([self cardNoteFor:c], NSMakeRect(f.origin.x + 150, f.origin.y + 13, f.size.width - 166, 16), 11, muted(), NSFontWeightRegular,
@@ -458,6 +487,15 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
         *on = [self exciter] != 0;
         at(values_[kBowPos], values_[kBowAngle]);
         return true;
+    case HeadMark::Snares: // on the band's middle line, one end to move it across...
+    case HeadMark::SnareTurn: { // ...the other to turn it
+        *on = values_[kSnarePress] > 0;
+        const double a = values_[kSnareAngle] * M_PI / 180.0, off = values_[kSnarePos];
+        const double along = (m == HeadMark::SnareTurn ? 0.72 : -0.72) * std::sqrt(std::max(0.0, 1.0 - off * off));
+        *x = -off * std::sin(a) + along * std::cos(a);
+        *y = off * std::cos(a) + along * std::sin(a);
+        return true;
+    }
     default: return false;
     }
 }
@@ -519,14 +557,20 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     [[amber() colorWithAlphaComponent:0.45] setStroke];
     [strike stroke];
 
-    const HeadMark order[] = {HeadMark::Marble, HeadMark::Actuator, HeadMark::PickupLeft, HeadMark::PickupRight, HeadMark::Mallet, HeadMark::Bow};
+    [self drawSnares];
+    const HeadMark order[] = {HeadMark::Snares, HeadMark::SnareTurn, HeadMark::Marble, HeadMark::Actuator, HeadMark::PickupLeft,
+                              HeadMark::PickupRight, HeadMark::Mallet, HeadMark::Bow};
     for (HeadMark m : order) {
         double x, y;
         bool on;
         [self marker:m x:&x y:&y on:&on];
+        if ((m == HeadMark::Snares || m == HeadMark::SnareTurn) && !on) continue; // no snares, no handles
         const NSPoint p = [self screenX:x y:y];
         const NSRect r = NSMakeRect(p.x - 11, p.y - 11, 22, 22);
-        NSColor* colour = m == HeadMark::Marble ? stone() : (m == HeadMark::PickupLeft || m == HeadMark::PickupRight) ? teal() : amber();
+        NSColor* colour = m == HeadMark::Marble ? stone()
+                          : (m == HeadMark::PickupLeft || m == HeadMark::PickupRight) ? teal()
+                          : (m == HeadMark::Snares || m == HeadMark::SnareTurn) ? steel()
+                                                                                 : amber();
         const bool filled = m == HeadMark::Mallet || m == HeadMark::Marble || m == HeadMark::PickupLeft || m == HeadMark::PickupRight;
         NSGraphicsContext* g = [NSGraphicsContext currentContext];
         [g saveGraphicsState];
@@ -539,11 +583,33 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
         [colour setStroke];
         [shape stroke];
         NSString* tag = m == HeadMark::Marble ? @"" : m == HeadMark::Actuator ? @"A" : m == HeadMark::PickupLeft ? @"L"
-                      : m == HeadMark::PickupRight ? @"R" : m == HeadMark::Mallet ? @"M" : @"B";
+                      : m == HeadMark::PickupRight ? @"R" : m == HeadMark::Mallet ? @"M" : m == HeadMark::Snares ? @"S"
+                      : m == HeadMark::SnareTurn ? @"\u21BB" : @"B";
         text(tag, NSMakeRect(r.origin.x, r.origin.y + 4, 22, 14), 11, filled ? ground() : colour, NSFontWeightBold, NSTextAlignmentCenter);
         [g restoreGraphicsState];
     }
     [self drawLegend];
+}
+
+// The snare wires: a line for each, along its chord, brighter while they buzz.
+- (void)drawSnares {
+    if (values_[kSnarePress] <= 0) return;
+    const double radius = havePicture_ && picture_.cells > 0 ? picture_.radius : values_[kSize] * 1e-2;
+    const double a = values_[kSnareAngle] * M_PI / 180.0, off = values_[kSnarePos];
+    const double width = values_[kSnareWidth] * 1e-2 / radius;
+    const int strands = int(std::lround(values_[kSnareStrands]));
+    NSBezierPath* wires = [NSBezierPath bezierPath];
+    for (int s = 0; s < strands; ++s) {
+        const double across = off + (strands > 1 ? (double(s) / (strands - 1) - 0.5) * width : 0.0);
+        if (std::fabs(across) >= 0.995) continue;
+        const double half = std::sqrt(1.0 - across * across);
+        const double mx = -across * std::sin(a), my = across * std::cos(a);
+        [wires moveToPoint:[self screenX:mx - half * std::cos(a) y:my - half * std::sin(a)]];
+        [wires lineToPoint:[self screenX:mx + half * std::cos(a) y:my + half * std::sin(a)]];
+    }
+    wires.lineWidth = 1.2;
+    [[steel() colorWithAlphaComponent:0.3 + 0.7 * std::min(1.0f, snareGlow_)] setStroke];
+    [wires stroke];
 }
 
 - (void)drawLegend {
@@ -572,6 +638,10 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
         {@"Bow", ex == 0 ? @"off" : where(values_[kBowPos], values_[kBowAngle]), amber(), false},
         {@"Actuator", values_[kActDrive] <= 0 ? @"off" : where(values_[kActPos], values_[kActAngle]), amber(), false},
         {@"Marble", values_[kMarbleMass] <= 0 ? @"off" : where(values_[kMarblePos], values_[kMarbleAngle]), stone(), true},
+        {@"Snares", values_[kSnarePress] <= 0 ? @"off"
+                                               : [NSString stringWithFormat:@"%.0f wires · %+.0f%% · %.0f°", std::round(values_[kSnareStrands]),
+                                                                            values_[kSnarePos] * 100.0, values_[kSnareAngle]],
+         steel(), false},
         {@"Pickups", [NSString stringWithFormat:@"%.0f%% · %.0f° ± %.0f°", values_[kPickup] * 100.0, values_[kPickupAngle],
                                                 0.5 * values_[kPickupSpread]],
          teal(), true},
@@ -601,19 +671,21 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     if (ex == 2) [s appendString:@"Each note strikes the head, then bows it for as long as the key is held.\n\n"];
     if (ex >= 1) {
         if (ex == 1) [s appendString:@"Hold a key and the bow draws through the head; let go and it lifts.\n\n"];
-        [s appendString:@"Velocity sets the bow's force until you press into the key: then pressure does, down to lifting it. "
-                        @"Slide (MPE Y) sets its speed, from still to twice Bow Speed.\n\n"];
+        [s appendString:@"Velocity, then key pressure, sets the bow's force; slide (MPE Y) its speed, up to twice Bow Speed. "
+                        @"Or drag B on the head: it bows as fast as you move it.\n\n"];
     }
-    [s appendString:@"Pitch bend and MPE pitch tune the head. One head: a new note retunes the ringing drum.\n\n"];
-    [s appendString:values_[kActDrive] > 0 ? @"The actuator plays whatever arrives at the sidechain input, no note needed."
-                                           : @"Raise Actuator Drive to play the head from the sidechain input."];
-    text(s, NSMakeRect(f.origin.x + 16, f.origin.y + 38, f.size.width - 32, f.size.height - 48), 12, muted());
+    [s appendString:@"Pitch bend, MPE pitch and new notes retune the ringing head.\n\n"];
+    if (values_[kSnarePress] > 0)
+        [s appendString:@"Drag S to move the snares across, \u21BB to turn them.\n\n"];
+    [s appendString:values_[kActDrive] > 0 ? @"The actuator plays the sidechain input, no note needed."
+                                           : @"Raise Actuator Drive to play the sidechain input."];
+    text(s, NSMakeRect(f.origin.x + 16, f.origin.y + 38, f.size.width - 32, f.size.height - 48), 11.5, muted());
 }
 
 - (void)drawLevel {
     const NSRect f = kCards[cLevel].frame;
     // Meters, left and right, -48 to 0 dBFS.
-    const CGFloat mx = f.origin.x + 150, top = f.origin.y + 44, h = 300;
+    const CGFloat mx = f.origin.x + 150, top = f.origin.y + 44, h = 150;
     const float peaks[2] = {meterLeft_, meterRight_};
     for (int ch = 0; ch < 2; ++ch) {
         const NSRect bar = NSMakeRect(mx + ch * 22, top, 14, h);
@@ -623,13 +695,13 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
         if (level > 0) fillRound(NSMakeRect(bar.origin.x, top + h - level, 14, level), 3, db > -1.0f ? amber() : teal());
         text(ch ? @"R" : @"L", NSMakeRect(bar.origin.x, top + h + 6, 14, 14), 10.5, muted(), NSFontWeightRegular, NSTextAlignmentCenter);
     }
-    const int marks[] = {0, -6, -12, -24, -48};
+    const int marks[] = {0, -12, -24, -48};
     for (int m : marks) {
         const CGFloat y = top + h * (-m / 48.0) - 7;
         text([NSString stringWithFormat:@"%d", m], NSMakeRect(mx + 50, y, 40, 14), 10, muted());
     }
     // The safety limiter's light.
-    const CGFloat ly = top + h + 40;
+    const CGFloat ly = top + h + 34;
     const bool on = limiterHold_ > 0;
     NSBezierPath* light = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(f.origin.x + 16, ly + 3, 10, 10)];
     [(on ? amber() : rgb(58, 63, 70)) setFill];
@@ -654,11 +726,13 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
 }
 
 - (HeadMark)markerAt:(NSPoint)p {
-    const HeadMark order[] = {HeadMark::Bow, HeadMark::Mallet, HeadMark::PickupRight, HeadMark::PickupLeft, HeadMark::Actuator, HeadMark::Marble};
+    const HeadMark order[] = {HeadMark::Bow,      HeadMark::Mallet, HeadMark::PickupRight, HeadMark::PickupLeft,
+                              HeadMark::Actuator, HeadMark::Marble, HeadMark::SnareTurn,   HeadMark::Snares};
     for (HeadMark m : order) {
         double x, y;
         bool on;
         [self marker:m x:&x y:&y on:&on];
+        if ((m == HeadMark::Snares || m == HeadMark::SnareTurn) && !on) continue;
         const NSPoint q = [self screenX:x y:y];
         if (std::hypot(p.x - q.x, p.y - q.y) <= 13) return m;
     }
@@ -674,6 +748,10 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
 }
 
 - (void)endDrag {
+    if (handBowing_) {
+        handBowing_ = false;
+        host_->handBow(false, 0.0);
+    }
     for (int i = 0; i < dragIdCount_; ++i) host_->endEdit(dragIds_[i]);
     dragIdCount_ = 0;
     dragKnob_ = -1;
@@ -683,7 +761,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
 - (void)set:(uint32_t)id to:(double)v {
     const ParamSpec& s = kParams[id];
     v = std::clamp(v, s.min, s.max);
-    if (id == kRootKey || id == kBendRange || id == kExciter) v = std::round(v);
+    if (id == kRootKey || id == kBendRange || id == kExciter || id == kSnareStrands) v = std::round(v);
     values_[id] = v;
     host_->edit(id, v);
     [self setNeedsDisplay:YES];
@@ -693,6 +771,19 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     host_->beginEdit(id);
     [self set:id to:v];
     host_->endEdit(id);
+}
+
+// The hand on the bow marker moved (or didn't): the bow's speed follows how
+// fast, smoothed over about 60 ms. Bow Speed is the speed at one radius a second.
+- (void)handMovedTo:(double)x y:(double)y {
+    const double now = [NSProcessInfo processInfo].systemUptime;
+    const double dt = std::max(now - handTime_, 1e-3);
+    const double rate = std::hypot(x - handX_, y - handY_) / dt;
+    handRate_ += (1.0 - std::exp(-dt / 0.06)) * (rate - handRate_);
+    handX_ = x;
+    handY_ = y;
+    handTime_ = now;
+    host_->handBow(true, std::min(handRate_ * values_[kBowSpeed], 2.0));
 }
 
 - (void)mouseDown:(NSEvent*)event {
@@ -711,9 +802,21 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
         dragMarker_ = m;
         switch (m) {
         case HeadMark::Mallet: [self begin:kStrike and:-1]; break;
-        case HeadMark::Bow: [self begin:kBowPos and:kBowAngle]; break;
+        case HeadMark::Bow:
+            [self begin:kBowPos and:kBowAngle];
+            if ([self exciter] != 0) { // the bow is on: the hand plays it
+                handBowing_ = true;
+                handRate_ = 0;
+                handTime_ = [NSProcessInfo processInfo].systemUptime;
+                bool on;
+                [self marker:HeadMark::Bow x:&handX_ y:&handY_ on:&on];
+                host_->handBow(true, 0.0);
+            }
+            break;
         case HeadMark::Actuator: [self begin:kActPos and:kActAngle]; break;
         case HeadMark::Marble: [self begin:kMarblePos and:kMarbleAngle]; break;
+        case HeadMark::Snares: [self begin:kSnarePos and:-1]; break;
+        case HeadMark::SnareTurn: [self begin:kSnareAngle and:-1]; break;
         default: [self begin:kPickup and:kPickupAngle]; break;
         }
         return;
@@ -752,6 +855,8 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     case HeadMark::Bow:
         [self set:kBowPos to:r];
         if (r > 0.01) [self set:kBowAngle to:deg];
+        if (handBowing_) [self handMovedTo:std::min(r, kParams[kBowPos].max) * std::cos(deg * M_PI / 180.0)
+                                         y:std::min(r, kParams[kBowPos].max) * std::sin(deg * M_PI / 180.0)];
         break;
     case HeadMark::Actuator:
         [self set:kActPos to:r];
@@ -761,6 +866,17 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
         [self set:kMarblePos to:r];
         if (r > 0.01) [self set:kMarbleAngle to:deg];
         break;
+    case HeadMark::Snares: { // across the wires only
+        const double a = values_[kSnareAngle] * M_PI / 180.0;
+        [self set:kSnarePos to:-x * std::sin(a) + y * std::cos(a)];
+        break;
+    }
+    case HeadMark::SnareTurn: { // the wires point at the mouse from the band's middle
+        const double a = values_[kSnareAngle] * M_PI / 180.0, off = values_[kSnarePos];
+        const double dx = x + off * std::sin(a), dy = y - off * std::cos(a);
+        if (std::hypot(dx, dy) > 0.05) [self set:kSnareAngle to:std::fmod(std::atan2(dy, dx) * 180.0 / M_PI + 360.0, 180.0)];
+        break;
+    }
     case HeadMark::PickupLeft:
     case HeadMark::PickupRight: {
         // The pair keeps its spread; the one dragged follows the mouse.
@@ -816,6 +932,7 @@ class MacEditor final : public Editor {
 public:
     explicit MacEditor(EditorHost& host) : view_([[MembraneView alloc] initWithHost:&host]) {}
     ~MacEditor() override {
+        [view_ endDrag]; // a hand on the bow lets go
         [view_ stopTimer];
         view_->host_ = nullptr;
         [view_ removeFromSuperview];
