@@ -1020,33 +1020,50 @@ void bowedHeldPlateRings() {
 
 // The tam-tam's in-plane stress (von Karman, AiryStress.h): energy holds
 // with it on, a hard mallet and the cords, on a fine and a coarse stress grid.
+// A medium hit keeps psi within its band, so the energy holds exactly; a hard
+// one is held to the band, which only ever takes energy away.
 void vonKarmanEnergyIsConserved() {
-    for (int coarse : {1, 2}) {
-        auto p = freePlate();
-        p.sampleRate = 48000.0;
-        p.radius = 0.2;
-        p.suspension = 3.0;
-        p.suspensionDamping = 0.0;
-        p.stretchModulus = 100e9 / 8600.0; // bronze, E / rho
-        p.stressCoarsening = coarse;
-        Rig<double> rig(p);
-        membrane::MalletParams hard;
-        hard.stiffness = 1e9;
-        hard.mass = 0.3;
-        rig.drum.hitMallet(0.3, 0.1, 8.0, hard);
-        rig.drum.step();
-        const double e0 = rig.drum.totalEnergy();
-        double worst = 0.0, stretch = 0.0;
-        for (int n = 0; n < 12000; ++n) {
+    for (int coarse : {1, 2})
+        for (double speed : {1.0, 8.0}) {
+            auto p = freePlate();
+            p.sampleRate = 48000.0;
+            p.radius = 0.2;
+            p.suspension = 3.0;
+            p.suspensionDamping = 0.0;
+            p.stretchModulus = 100e9 / 8600.0; // bronze, E / rho
+            p.stressCoarsening = coarse;
+            Rig<double> rig(p);
+            membrane::MalletParams hard;
+            hard.stiffness = 1e9;
+            hard.mass = 0.3;
+            rig.drum.hitMallet(0.3, 0.1, speed, hard);
             rig.drum.step();
-            worst = std::max(worst, std::fabs(rig.drum.totalEnergy() - e0) / e0);
-            stretch = std::max(stretch, rig.head.stretchEnergy() / e0);
+            const double e0 = rig.drum.totalEnergy();
+            double worst = 0.0, rise = 0.0, prev = e0, stretch = 0.0, top = 0.0, off = 0.0;
+            for (int n = 0; n < 12000; ++n) {
+                rig.drum.step();
+                const double e = rig.drum.totalEnergy();
+                worst = std::max(worst, std::fabs(e - e0) / e0);
+                rise = std::max(rise, (e - prev) / e0);
+                prev = e;
+                stretch = std::max(stretch, rig.head.stretchEnergy() / e0);
+                if (n % 16 == 0) {
+                    const double root = std::sqrt(2.0 * rig.head.stressEnergyNow());
+                    top = std::max(top, root);
+                    off = std::max(off, std::fabs(rig.head.stretchVariable() - root));
+                }
+            }
+            std::printf("      stress grid 1/%d, %.0f m/s: up to %.1f%% of the energy in the stretch, %.2f%% taken by psi's band, psi within %.1f%%\n",
+                        coarse, speed, 100.0 * stretch, 100.0 * worst, 100.0 * off / top);
+            if (speed < 2.0)
+                check(worst < 1e-9 && stretch > 1e-3, coarse == 1 ? "von Karman plate: energy holds, fine stress grid"
+                                                                  : "von Karman plate: energy holds, stress on a grid 2x coarser",
+                      worst);
+            else
+                check(rise < 1e-9 && off < 0.03 * top, coarse == 1 ? "von Karman plate hit hard: energy never rises, psi tracks (fine grid)"
+                                                                   : "von Karman plate hit hard: energy never rises, psi tracks (2x coarser)",
+                      off / top);
         }
-        std::printf("      stress grid 1/%d: up to %.1f%% of the energy in the stretch\n", coarse, 100.0 * stretch);
-        check(worst < 1e-9 && stretch > 1e-3, coarse == 1 ? "von Karman plate: energy holds, fine stress grid"
-                                                          : "von Karman plate: energy holds, stress on a grid 2x coarser",
-              worst);
-    }
 }
 
 // A gentle hit hardly stretches the plate: it sounds as the linear plate does.
@@ -1057,6 +1074,8 @@ void vonKarmanGentleIsLinear() {
     p.t60 = 5.0;
     auto q = p;
     q.stretchModulus = 100e9 / 8600.0;
+    // The stress gets a little headroom in the grid: give the linear plate the same grid.
+    while (membrane::CircularMembrane<double>::cellsFor(p) > membrane::CircularMembrane<double>::cellsFor(q)) p.gridScale *= 1.001;
     membrane::CircularMembrane<double> lin(p), vk(q);
     lin.strike(0.3, 0.1, 0.02, 1e-4);
     vk.strike(0.3, 0.1, 0.02, 1e-4);

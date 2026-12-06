@@ -98,6 +98,10 @@ struct MembraneParams {
     // On a free plate, stretchModulus is E / rho_material (m^2/s^2) and turns on its in-plane stress (von
     // Karman: the tam-tam's swell), solved on the plate's grid (1) or one twice as coarse (2). See AiryStress.h.
     int stressCoarsening = 2;
+    // The stress stiffens the plate no further once it would carry waves at this fraction of the plate
+    // grid's own speed, 2 sqrt(kappa / k): past that the stretch acts as a fixed tension, so the scheme
+    // can follow it on hard hits. The grid gets that much headroom.
+    double stressLimit = 0.3;
 };
 
 
@@ -145,7 +149,8 @@ public:
         // Stability (von Neumann) for this scheme in 2D, with a = c^2 k^2 + 4 sigma1 k:
         //   h^2 >= a + sqrt(a^2 + 16 kappa^2 k^2)
         // which is h >= sqrt(2 a) for a membrane and h >= 2 sqrt(kappa k) for a plate.
-        const double a = c * c * k * k + 4.0 * sigma1 * k;
+        double a = c * c * k * k + 4.0 * sigma1 * k;
+        if (p.freeEdge && p.stretchModulus > 0) a += 4.0 * p.stressLimit * p.stressLimit * kappa * k; // (stressLimit 2 sqrt(kappa / k))^2 k^2
         const double hMin = std::sqrt(a + std::sqrt(a * a + 16.0 * kappa * kappa * k * k)) * p.gridScale;
         // Whole number of cells across the diameter, rounded down so h >= hMin.
         // Never more: a finer grid is unstable. A drum too small for the sample
@@ -189,6 +194,7 @@ public:
         u2_.assign(total, T(0));
         lapU_.assign(p.bendingStiffness > 0 || p.stretchModulus > 0 ? total : 0, T(0));
         psi_ = 0.0;
+        stressRoot_ = 0.0;
 
         // The circle is convex, so its interior on each row is one contiguous
         // run [rowBegin_[j], rowEnd_[j]). Points outside it start at zero and
@@ -245,7 +251,8 @@ public:
             p.holdRadius != params_.holdRadius)
             return false;
         if (p.freeEdge && (p.stretchModulus > 0) != (params_.stretchModulus > 0)) return false; // the stress solve is built per grid
-        if (p.freeEdge && p.stretchModulus > 0 && (p.radius != params_.radius || p.stressCoarsening != params_.stressCoarsening))
+        if (p.freeEdge && p.stretchModulus > 0 && (p.radius != params_.radius || p.stressCoarsening != params_.stressCoarsening ||
+                                                     p.stressLimit != params_.stressLimit))
             return false;
         params_ = p;
         h_ = 2.0 * p.radius / cells_;
@@ -795,11 +802,11 @@ public:
     // V(S) but is carried by the scheme, not recomputed from u.
     double stretchEnergy() const { return 0.5 * psi_ * psi_; }
     // The stretch variable psi (n - 1/2), and the plate's stretch energy V
-    // recomputed from its shape at n, for tests: psi should stay near
-    // sqrt(2 V). Not for the audio thread (a full stress solve).
+    // (with its cap) recomputed from its shape at n, for tests: psi should
+    // stay near sqrt(2 V). Not for the audio thread (a full stress solve).
     double stretchVariable() const { return psi_; }
     double stressEnergyNow() {
-        return vonKarman_ ? airy_.stress(u_.data(), wx_.data(), wy_.data(), wc_.data(), params_.stretchModulus, static_cast<T*>(nullptr))
+        return vonKarman_ ? cappedStress(airy_.stress(u_.data(), wx_.data(), wy_.data(), wc_.data(), params_.stretchModulus, static_cast<T*>(nullptr)))
                           : 0.0;
     }
 
@@ -808,6 +815,7 @@ public:
         std::fill(u1_.begin(), u1_.end(), T(0));
         std::fill(u2_.begin(), u2_.end(), T(0));
         psi_ = 0.0;
+        stressRoot_ = 0.0;
         pendingEven_ = 0.0;
     }
 
@@ -833,7 +841,7 @@ private:
     static void validate(const MembraneParams& p) {
         if (!(p.radius > 0) || !(p.waveSpeed >= 0) || !(p.sampleRate > 0) || !(p.gridScale >= 1.0) ||
             !(p.hfDamping >= 0) || !(p.density > 0) || !(p.bendingStiffness >= 0) || !(p.stretchModulus >= 0) ||
-            !(p.stretchLimit > 0))
+            !(p.stretchLimit > 0) || !(p.stressLimit > 0))
             throw std::invalid_argument("invalid membrane parameters");
         if (p.freeEdge ? !(p.waveSpeed == 0 && p.stretchModulus >= 0 && (p.stressCoarsening == 1 || p.stressCoarsening == 2) && p.bendingStiffness > 0 && p.poisson >= 0 &&
                            p.poisson < 0.5 && p.suspension >= 0 && p.suspensionDamping >= 0 && p.holdRadius >= 0 &&
@@ -954,6 +962,12 @@ private:
         limit_ = params_.stretchLimit * params_.waveSpeed * params_.waveSpeed;
         gamma_ = -std::sqrt(2.0 * beta_) / (h_ * h_); // g = gamma L(u), at rest; prepareStretch() updates it
         vonKarman_ = params_.freeEdge && params_.stretchModulus > 0.0;
+        if (vonKarman_) {
+            // V = A c^4 / (2 s) for a stress carrying waves at c over the area A; capped,
+            // the stretch's wave speed levels off at (s cap / A)^(1/4) = cMax.
+            const double cMax = params_.stressLimit * 2.0 * std::sqrt(kappa / k_);
+            stressCap_ = pi * params_.radius * params_.radius * cMax * cMax * cMax * cMax / params_.stretchModulus;
+        }
         stretchOn_ = vonKarman_ || (!params_.freeEdge && beta_ > 0.0);
         free_ = params_.freeEdge;
         nu_ = static_cast<T>(params_.poisson);
@@ -1023,21 +1037,38 @@ private:
             const double s = params_.stretchModulus;
             const double a = airy_.stress(u_.data(), wx_.data(), wy_.data(), wc_.data(), s, static_cast<T*>(nullptr));
             const double b = airy_.stress(u1_.data(), wx_.data(), wy_.data(), wc_.data(), s, static_cast<T*>(nullptr));
-            psi_ = 0.5 * (std::sqrt(2.0 * std::max(a, 0.0)) + std::sqrt(2.0 * std::max(b, 0.0)));
+            stressRoot_ = std::sqrt(2.0 * cappedStress(b));
+            psi_ = 0.5 * (std::sqrt(2.0 * cappedStress(a)) + stressRoot_);
             return;
         }
         psi_ = stretchOn_ ? 0.5 * (psiOf(bulgeOf(u_)) + psiOf(bulgeOf(u1_))) : 0.0;
     }
 
     // The plate's in-plane stress at u[n]: dV/du into lapU_ (zero where the
-    // plate is held) and gamma = 1 / sqrt(2 V), so g = gamma lapU_ = d sqrt(2 V) / du.
+    // plate is held) and gamma, so g = gamma lapU_ = d sqrt(2 f(V)) / du for the capped V.
     void stressForce() {
         const double v = airy_.stress(u_.data(), wx_.data(), wy_.data(), wc_.data(), params_.stretchModulus, lapU_.data());
         if (!held_.empty())
             for (std::size_t j = holdLo_; j < holdHi_; ++j)
                 for (std::size_t i = holdLo_; i < holdHi_; ++i)
                     if (held_[i + n_ * j]) lapU_[i + n_ * j] = T(0);
-        stressGamma_ = v > 0.0 ? 1.0 / std::sqrt(2.0 * v) : 0.0;
+        // psi = sqrt(2 f(V)), f = cap ln cosh x, x = sqrt(2 V / cap): f' = tanh(x) / x.
+        const double f = cappedStress(v);
+        // psi keeps sqrt(2 V) only to the scheme's accuracy, and after a hard hit the plate's top
+        // modes slowly pump it up while V falls. Past a 1% band, take the excess away: it can only
+        // lower the energy, and a gentle hit never reaches the band, so it stays exact there.
+        const double root = std::sqrt(2.0 * f), most = kStressBand * 0.5 * (stressRoot_ + root);
+        stressRoot_ = root;
+        if (std::fabs(psi_) > most) psi_ = std::copysign(most, psi_);
+        if (!(f > 0.0)) { stressGamma_ = 0.0; return; }
+        const double x = std::sqrt(2.0 * v / stressCap_);
+        const double slope = x < 1e-3 ? 1.0 - x * x / 3.0 : std::tanh(x) / x;
+        stressGamma_ = slope / std::sqrt(2.0 * f);
+    }
+
+    // The stretch energy with its cap: V for small V, growing as sqrt(2 cap V) once V passes the cap.
+    double cappedStress(double v) const {
+        return v > 0.0 ? stressCap_ * logCosh(std::sqrt(2.0 * v / stressCap_)) : 0.0;
     }
 
     // sum w L(u[n]) over a patch: <J, g> / gamma.
@@ -1366,7 +1397,10 @@ private:
     double beta_ = 0, limit_ = 1, gamma_ = 0, psi_ = 0;
     bool stretchOn_ = false;
     bool vonKarman_ = false; // a plate's in-plane stress, through the same scalar auxiliary variable as stretch
-    double stressGamma_ = 0; // 1 / sqrt(2 V) at u[n]: g = gamma dV/du
+    double stressCap_ = 1;   // the energy where the stress stops stiffening (see stressLimit)
+    static constexpr double kStressBand = 1.01; // psi may run this far above sqrt(2 V)
+    double stressRoot_ = 0;  // sqrt(2 V) at u[n-1], for psi's band
+    double stressGamma_ = 0; // f'(V) / sqrt(2 f(V)) at u[n]: g = gamma dV/du
     AiryStress<T> airy_;
     // A free plate: Poisson's ratio, its masks and scratch (see buildPlate()),
     // and the cords on its whole-plate motions.
