@@ -249,6 +249,7 @@ device's header. See the Actuator appendix.
 | Bow Position | 0–100% of the radius | 0% | Where it passes through the head, from the centre. 100% is the edge: a drum's rim hardly moves there, a plate's edge moves most. |
 | Bow Angle | 0–360° | 0° | Where round the drum. |
 | Bow Rod Mass | bare head, or up to 50 g | 5 g | A small rod fixed to the head where the bow rubs it. Heavier is lower and grittier. |
+| Bow Hand | off, or 0–2 m/s | off | Your hand on the bow (see below). Off: only notes bow. Above that, the bow presses with Bow Force and draws at this speed, with no note needed. Moving the bow marker sets it; you can also automate it. |
 
 With the bow, the drum sounds for as long as you hold the key, and rings on
 when you let go. Velocity sets how hard it presses. On an MPE controller, or
@@ -261,6 +262,13 @@ hold the bow's marker (B) on the head and move it. The bow presses with Bow
 Force and draws as fast as you move: Bow Speed is the speed when you move it
 one radius a second. Hold still and it stops; let go and it lifts. No note
 is needed.
+
+Your hand's bowing is sent to the host as **Bow Hand**, alongside Bow
+Position and Bow Angle, so the host can record a mouse performance as
+automation and play it back. In Logic, set the track's automation mode to
+Touch or Latch before you play. If playback stops in the middle of a
+recorded stroke, the bow may keep sounding: drag the bow marker and let go
+to lift it.
 
 ### Snares
 

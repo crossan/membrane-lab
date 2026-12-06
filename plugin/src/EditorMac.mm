@@ -257,7 +257,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     // Dragging.
     int dragKnob_;
     HeadMark dragMarker_;
-    uint32_t dragIds_[2];
+    uint32_t dragIds_[3];
     int dragIdCount_;
     CGFloat dragLastY_;
     double dragValue_;
@@ -905,9 +905,9 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
 }
 
 - (void)endDrag {
-    if (handBowing_) {
+    if (handBowing_) { // the hand lets go: Bow Hand off, within the drag's gesture
         handBowing_ = false;
-        host_->handBow(false, 0.0);
+        [self set:kBowHand to:0.0];
     }
     for (int i = 0; i < dragIdCount_; ++i) host_->endEdit(dragIds_[i]);
     dragIdCount_ = 0;
@@ -940,7 +940,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     handX_ = x;
     handY_ = y;
     handTime_ = now;
-    host_->handBow(true, std::min(handRate_ * values_[kBowSpeed], 2.0));
+    [self set:kBowHand to:std::clamp(handRate_ * values_[kBowSpeed], DrumEngine::kHandStill, kParams[kBowHand].max)];
 }
 
 - (void)mouseDown:(NSEvent*)event {
@@ -973,13 +973,15 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
         case HeadMark::Mallet: [self begin:kStrike and:-1]; break;
         case HeadMark::Bow:
             [self begin:kBowPos and:kBowAngle];
-            if ([self exciter] != 0) { // the bow is on: the hand plays it
+            if ([self exciter] != 0) { // the bow is on: the hand plays it, through Bow Hand, so hosts record it
+                host_->beginEdit(kBowHand);
+                dragIds_[dragIdCount_++] = kBowHand;
                 handBowing_ = true;
                 handRate_ = 0;
                 handTime_ = [NSProcessInfo processInfo].systemUptime;
                 bool on;
                 [self marker:HeadMark::Bow x:&handX_ y:&handY_ on:&on];
-                host_->handBow(true, 0.0);
+                [self set:kBowHand to:DrumEngine::kHandStill];
             }
             break;
         case HeadMark::Actuator: [self begin:kActPos and:kActAngle]; break;

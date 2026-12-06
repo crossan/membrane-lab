@@ -102,8 +102,6 @@ public:
     virtual void beginEdit(uint32_t id) = 0;
     virtual void edit(uint32_t id, double value) = 0;
     virtual void endEdit(uint32_t id) = 0;
-    // A hand on the bow marker: held, and how fast it draws the bow (m/s).
-    virtual void handBow(bool held, double speed) = 0;
     // The newest picture of the head, if one came since the last call.
     virtual const HeadPicture* newPicture() = 0;
 };

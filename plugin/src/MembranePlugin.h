@@ -76,7 +76,6 @@ private:
     void edit(uint32_t id, double value) override;
     void endEdit(uint32_t id) override;
     const HeadPicture* newPicture() override;
-    void handBow(bool held, double speed) override;
 
     // Apply the window's edits and tell the host about them (audio thread,
     // or a parameter flush).
@@ -100,8 +99,6 @@ private:
     EditQueue edits_;
     TripleBuffer<HeadPicture> pictures_;
     std::atomic<bool> showing_{false}; // the window is open: make pictures
-    std::atomic<bool> handHeld_{false};  // the window's hand on the bow marker
-    std::atomic<double> handSpeed_{0.0}; // m/s
     double sampleRate_ = 48000.0;
     uint32_t sincePicture_ = 0;        // samples
     float peakLeft_ = 0, peakRight_ = 0;

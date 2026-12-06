@@ -93,7 +93,8 @@ const char* unitOf(uint32_t id) {
     case kActPreload: return "mm";
     case kActResonance: return "Hz";
     case kBowForce: return "N";
-    case kBowSpeed: return "m/s";
+    case kBowSpeed:
+    case kBowHand: return "m/s";
     case kBowAngle: return "deg";
     case kBowRod: return "g";
     case kSizeTrack: return "%";
@@ -242,7 +243,6 @@ clap_process_status MembranePlugin::process(const clap_process* process) noexcep
     FlushDenormals ftz;
     pullParamsFromMainThread();
     applyEdits(process->out_events);
-    engine_.setHandBow(handHeld_.load(std::memory_order_relaxed), handSpeed_.load(std::memory_order_relaxed));
 
     const uint32_t frames = process->frames_count;
     if (process->audio_outputs_count < 1 || process->audio_outputs[0].channel_count < 2) return CLAP_PROCESS_ERROR;
@@ -389,6 +389,10 @@ bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, 
     case kBottomMic:
         std::snprintf(display, size, "%.0f%%", value);
         break;
+    case kBowHand:
+        if (value <= 0.0) std::snprintf(display, size, "off");
+        else std::snprintf(display, size, "%.3g m/s", value);
+        break;
     case kPlateSwell:
         if (value <= 0.0) std::snprintf(display, size, "off");
         else std::snprintf(display, size, "%.0f%%", value);
@@ -469,7 +473,7 @@ bool MembranePlugin::paramsTextToValue(clap_id id, const char* display, double* 
     if ((id == kShellDepth && std::strncmp(display, "open", 4) == 0) ||
         (id == kPortSize && std::strncmp(display, "sealed", 6) == 0) ||
         ((id == kMarbleMass || id == kActDrive) && std::strncmp(display, "none", 4) == 0) ||
-        (id == kBowRod && std::strncmp(display, "bare", 4) == 0) || ((id == kSnarePress || id == kShellMic || id == kPlateSwell) && std::strncmp(display, "off", 3) == 0)) {
+        (id == kBowRod && std::strncmp(display, "bare", 4) == 0) || ((id == kSnarePress || id == kShellMic || id == kPlateSwell || id == kBowHand) && std::strncmp(display, "off", 3) == 0)) {
         *value = 0.0;
         return true;
     }
@@ -624,17 +628,12 @@ void MembranePlugin::edit(uint32_t id, double value) {
     shown_[id].store(value); // the window sees its own edit at once
     edits_.push({Edit::Value, id, value});
     if (_host.canUseParams()) _host.paramsRequestFlush(); // applied at the next process() or flush
+    if (id == kBowHand && value > 0.0) _host.requestProcess(); // a sleeping drum: the host may have stopped calling process()
 }
 
 void MembranePlugin::endEdit(uint32_t id) {
     edits_.push({Edit::End, id, 0.0});
     if (_host.canUseParams()) _host.paramsRequestFlush();
-}
-
-void MembranePlugin::handBow(bool held, double speed) {
-    handSpeed_.store(speed, std::memory_order_relaxed);
-    handHeld_.store(held, std::memory_order_relaxed);
-    if (held) _host.requestProcess(); // a sleeping drum: the host may have stopped calling process()
 }
 
 const HeadPicture* MembranePlugin::newPicture() { return pictures_.fetch() ? &pictures_.front() : nullptr; }

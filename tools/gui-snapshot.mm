@@ -213,6 +213,7 @@ int main(int argc, char** argv) {
                 else if (type == NSEventTypeLeftMouseDragged) [view mouseDragged:e];
                 else [view mouseUp:e];
             };
+            produced.events.clear();
             at(NSEventTypeLeftMouseDown, 0);
             double bowed = 0;
             for (int i = 1; i <= 60; ++i) { // about a turn a second
@@ -225,7 +226,25 @@ int main(int argc, char** argv) {
             const bool bowOk = bowed > 100 * std::max(quiet, 1e-7) && still < 0.3 * bowed && after < 0.1 * bowed;
             std::printf("%s  bowing by dragging the bow: before %.2g, while moving %.2g, held still %.2g, let go %.2g\n",
                         bowOk ? "PASS" : "FAIL", quiet, bowed, still, after);
-            ok = ok && bowOk;
+            // The host saw it all as Bow Hand (60), so it can record it: one gesture, speeds while
+            // the hand moved, off at the end.
+            int handBegins = 0, handEnds = 0, moving = 0;
+            double top = 0, last = -1;
+            for (const auto& raw : produced.events) {
+                const auto* e = reinterpret_cast<const clap_event_header*>(raw.data());
+                if (reinterpret_cast<const clap_event_param_value*>(e)->param_id != 60) continue;
+                if (e->type == CLAP_EVENT_PARAM_GESTURE_BEGIN) ++handBegins;
+                if (e->type == CLAP_EVENT_PARAM_GESTURE_END) ++handEnds;
+                if (e->type == CLAP_EVENT_PARAM_VALUE) {
+                    last = reinterpret_cast<const clap_event_param_value*>(e)->value;
+                    top = std::max(top, last);
+                    if (last > 0.01) ++moving;
+                }
+            }
+            const bool handOk = handBegins == 1 && handEnds == 1 && moving > 10 && last == 0.0;
+            std::printf("%s  the host gets the hand as Bow Hand: begin %d, end %d, %d moving values up to %.2g m/s, last %g\n",
+                        handOk ? "PASS" : "FAIL", handBegins, handEnds, moving, top, last);
+            ok = ok && bowOk && handOk;
         }
 
         gui->destroy(plugin);

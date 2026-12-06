@@ -99,6 +99,7 @@ enum ParamId : uint32_t {
     kPlateDecay = 57,
     kPlateMount = 58,
     kPlateSwell = 59,
+    kBowHand = 60,
     kParamCount
 };
 
@@ -208,6 +209,10 @@ inline constexpr ParamSpec kParams[kParamCount] = {
     // The plate stretches as it bends (the tam-tam's swell): 0 = none, about 22% = the real metal,
     // 100% = 100 times that; see swellFor().
     {kPlateSwell, "Plate Swell", "Head", 0.0, 100.0, 0.0, Applies::Live},
+    // A hand on the bow (the window's bow marker held, or this automated): 0 = off; above 0 the bow
+    // presses with Bow Force and draws at this speed, m/s. The window writes it while you drag the
+    // bow, so a host records hand bowing as automation. A still hand is kHandStill.
+    {kBowHand, "Bow Hand", "Bow", 0.0, 2.0, 0.0, Applies::Live},
 };
 
 // Plate metals: Young's modulus (Pa), density (kg/m^3), Poisson's ratio.
@@ -449,13 +454,8 @@ public:
     }
 
     int heldNotes() const { return heldCount_; }
-    // A hand on the bow in the window: while held, the bow presses with Bow
-    // Force (or a note's force, if more) and draws at `speed` m/s, the speed
-    // the hand moves it. Audio thread, at the start of a block.
-    void setHandBow(bool held, double speed) {
-        handHeld_ = held;
-        handSpeed_ = std::clamp(speed, 0.0, 2.0);
-    }
+    // Bow Hand for a hand holding the bow still: on, pressing, hardly drawing.
+    static constexpr double kHandStill = 0.001;
     // The bow's force (N) and speed (m/s) now, eased towards what the notes ask.
     double bowForce() const { return bowForce_; }
     double bowSpeed() const { return bowSpeed_; }
@@ -962,13 +962,16 @@ private:
     // it would hardly speak.
     double bowForceWanted() const {
         const double force = values_[kBowForce] * (plate() ? kPlateBowScale : 1.0);
-        const double hand = handHeld_ ? force : 0.0;
+        const double hand = handOn() ? force : 0.0;
         if (heldCount_ == 0) return hand;
         return std::max(hand, force * (pressure_ >= 0.0 ? pressure_ : std::max(held_[heldCount_ - 1].velocity, 0.02)));
     }
     static constexpr double kPlateBowScale = 3.0;
+    // A hand on the bow (Bow Hand): while on, the bow presses with Bow Force
+    // (or a note's force, if more) and draws at Bow Hand's speed.
+    bool handOn() const { return values_[kBowHand] > 0.0; }
     double bowSpeedWanted() const {
-        if (handHeld_) return handSpeed_;
+        if (handOn()) return values_[kBowHand];
         return values_[kBowSpeed] * (brightness_ >= 0.0 ? 2.0 * brightness_ : 1.0);
     }
 
@@ -1155,8 +1158,6 @@ private:
     HeldNote held_[kMaxHeld] = {};
     int heldCount_ = 0;
     double pressure_ = -1.0, brightness_ = -1.0; // the newest note's, 0..1; -1 until it sends one
-    bool handHeld_ = false; // the window's hand on the bow
-    double handSpeed_ = 0.0;
     double bowForce_ = 0.0, bowSpeed_ = 0.0;     // N, m/s, eased
     double bowEase_ = 1.0;                       // per sample
     float limitGain_ = 1.0f, limitRelease_ = 1.0f, minLimitGain_ = 1.0f;

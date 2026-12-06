@@ -93,9 +93,9 @@ void audioThreadDoesNotAllocate() {
         e.noteOff(67, 2);
         e.noteOff(60, 1, 7);
         for (int b = 0; b < 10; ++b) e.render(l.data(), r.data(), 256);
-        e.setHandBow(true, 0.5); // the window's hand on the bow
+        e.setParam(membrane::kBowHand, 0.5); // the window's hand on the bow
         for (int b = 0; b < 4; ++b) e.render(l.data(), r.data(), 256);
-        e.setHandBow(false, 0.0);
+        e.setParam(membrane::kBowHand, 0.0);
         e.choke();
     }
     const long made = g_allocations.load() - before;
@@ -1152,19 +1152,25 @@ void budgetCountsEverything() {
     check(worst <= 1.0, "two heads, 24 wires and the shell stay within the budget (worst share)", worst);
 }
 
-// A hand on the bow marker plays the bow with no note: Bow Force, at the
-// hand's speed; letting go lifts it.
+// A hand on the bow (Bow Hand, written by the window's bow marker or
+// automated) plays the bow with no note: Bow Force, at the hand's speed;
+// letting go lifts it.
 void handBowPlays() {
     DrumEngine e;
     e.activate(48000.0);
     e.setParam(membrane::kExciter, 1.0);
-    e.setHandBow(true, 0.4);
+    renderSeconds(e, 1.0); // silent long enough to sleep: automation must wake it
+    e.setParam(membrane::kBowHand, 0.4);
     const auto bowed = renderSeconds(e, 0.5);
     check(rms(bowed, 12000, 12000) > 1e-3 && std::fabs(e.bowForce() - 10.0) < 1e-3 && std::fabs(e.bowSpeed() - 0.4) < 1e-3,
           "a hand on the bow plays it with no note (rms)", rms(bowed, 12000, 12000));
-    e.setHandBow(false, 0.0);
+    e.setParam(membrane::kBowHand, 0.0);
     renderSeconds(e, 0.1);
     check(e.bowForce() == 0.0, "letting go lifts it", e.bowForce());
+    // Held still, the bow presses and hardly draws.
+    e.setParam(membrane::kBowHand, DrumEngine::kHandStill);
+    renderSeconds(e, 0.1);
+    check(std::fabs(e.bowForce() - 10.0) < 1e-3 && e.bowSpeed() < 0.01, "a still hand presses without drawing (m/s)", e.bowSpeed());
 }
 
 int main() {
