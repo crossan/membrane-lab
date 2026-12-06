@@ -12,8 +12,7 @@ about anything that sounds wrong, crashes, or is confusing.
   **Bow Hand**, beside Bow Position and Bow Angle, so it can be recorded as
   automation: in Logic, set the track's automation mode to Touch or Latch
   before you play. Before, only the bow's position was sent, so playback
-  didn't bow. Please tell me whether playback now sounds like what you
-  played.
+  didn't bow.
 
 Version 0.9.0 brought Plate Swell (the tam-tam), the bow pressing three times
 as hard on a plate, and the maker's name moamusic; 0.8.0 the plate on a stand
