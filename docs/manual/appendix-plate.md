@@ -91,9 +91,25 @@ points across, 8% with 15, more below that. The window shows the number of
 points across. Big, thin plates get many points and cost the most; Grid
 Budget keeps them within the CPU you set.
 
-## What it doesn't do (yet)
+## Swell
 
-A real tam-tam does more than ring: after a hard hit its sound swells and
+A real tam-tam does more than ring: after a hit its sound swells and
 brightens for a second or two, as the energy spreads from the low rings to
-the high ones. That comes from the metal stretching as it bends, which this
-plate leaves out. Its rings stay as they were struck.
+the high ones. That comes from the metal stretching as it bends. A bent
+plate's middle gets a little longer, like a sheet pulled over a bump, and
+that pull couples the rings together, so energy flows between them, mostly
+upwards.
+
+**Plate Swell** sets how strongly the metal stretches. Off, the plate's
+rings stay as they were struck. At about 22% it stretches as much as the
+real metal does; above that it is exaggerated, up to a hundred times at
+100%. The harder the hit, the more it swells: a gentle tap hardly stretches
+the plate, a hard one brings the high end up at once. With strong swell
+even a soft hit blooms slowly. On the heaviest, hardest hits at the very
+top of the range, the swell is held back a little: the plate stays calmer
+than the setting asks, rather than becoming unstable.
+
+The stretch is computed as a second field over the whole plate every
+sample, which costs about five times as much as the plate itself. Grid
+Budget accounts for it, so a swelling plate gets a coarser grid and loses
+some of its highest shimmer. For a big swelling plate, raise Grid Budget.

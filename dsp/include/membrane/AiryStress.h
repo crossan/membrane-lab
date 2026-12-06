@@ -35,7 +35,8 @@
 //       -(1 / h^4) (Dxx^T(Phi b) + Dyy^T(Phi a) - 2 Dxy^T(avg(Phi) C)).
 //
 // The grid passes run in T, as the plate does; the solve in double (lap lap
-// is badly conditioned). build() allocates; stress() allocates nothing.
+// is badly conditioned). stress() allocates nothing, and build() nothing
+// either for a grid within what reserve() was given.
 
 #include <algorithm>
 #include <cmath>
@@ -48,6 +49,27 @@ namespace membrane {
 template <typename T>
 class AiryStress {
 public:
+    // Allocate for fine grids up to maxSide points on a side at this
+    // coarsening, so that build() for them allocates nothing (safe on a
+    // real-time thread).
+    void reserve(std::size_t maxSide, int coarsening) {
+        const std::size_t m = coarsening == 1 ? 1 : 2;
+        const std::size_t nc = (maxSide + m - 1) / m + 5;
+        // Unknowns at most nc^2; the band at most 2 nc + 4: two rows apart
+        // is the rest of one row, all of the next, and a little of the third.
+        const std::size_t count = nc * nc, band = 2 * nc + 4, total = maxSide * maxSide;
+        for (auto* v : {&rowBegin_, &rowEnd_}) v->reserve(maxSide);
+        for (auto* v : {&cBegin_, &cEnd_, &cFirst_}) v->reserve(nc);
+        full_.reserve(count * (band + 1));
+        lower_.reserve(count * band);
+        upper_.reserve(count * band);
+        invDiag_.reserve(count);
+        rhs_.reserve(count);
+        x_.reserve(count + 2 * band);
+        phiGrid_.reserve(nc * nc);
+        for (auto* g : {&a_, &b_, &c_, &l_, &phiFine_, &p_, &q_, &e_}) g->reserve(total);
+    }
+
     // The fine grid: n x n, plate points in rows [rowBegin[j], rowEnd[j]),
     // spacing h; the masks of the plate's second differences. `coarsening`
     // is 1 or 2.
@@ -105,7 +127,8 @@ public:
         // B = L^T L, L the 5-point Laplacian / H^2 at every node on the plate
         // or next to it (Phi = 0 off the plate), accumulated as a dense band:
         // B(a, c) for a - band <= c <= a at full_[a * (band + 1) + (c - a + band)].
-        std::vector<double> full(count_ * (band_ + 1), 0.0);
+        std::vector<double>& full = full_;
+        full.assign(count_ * (band_ + 1), 0.0);
         const double inv = 1.0 / (H_ * H_);
         for (std::size_t J = 1; J + 1 < nc_; ++J)
             for (std::size_t I = 1; I + 1 < nc_; ++I) {
@@ -309,6 +332,7 @@ private:
     double h_ = 0, H_ = 0;
     std::vector<std::size_t> rowBegin_, rowEnd_;
     std::vector<std::size_t> cBegin_, cEnd_, cFirst_; // coarse rows: plate nodes [begin, end), first unknown
+    std::vector<double> full_;                         // B, then G, while building
     std::vector<double> lower_, upper_, invDiag_;      // G below the diagonal, G^T above it (padded rows), 1 / diagonal
     std::vector<double> x_, rhs_;                      // the solve: band zeros, then the unknowns
     std::vector<T> a_, b_, c_, l_, phiFine_, p_, q_, e_; // fine-grid fields

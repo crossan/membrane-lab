@@ -107,6 +107,7 @@ it for each package, so reports name the build.
 | Plate Thickness | 0.5–6 mm | 1.5 mm | at once (a new grid) |
 | Plate Decay | 0.5–60 s, to fall by 60 dB | 12 s | at once |
 | Plate Mount | Hung (on cords), Stand (clamped over 13% of the radius at its centre) | Hung | at once (a new grid) |
+| Plate Swell | 0–100%: the plate's in-plane stress (von Kármán), `stretchModulus` = 100 x³ × E/ρ of the metal (the metal's own at 21.5%) | 0% (off) | at once (retunes; switching it on or off builds a new grid) |
 
 Decay is stored as twice its time to fall by 60 dB, and shown as the true
 time: up to 0.4.0 the head's loss was set as if Decay were twice what it
@@ -251,7 +252,9 @@ the grid.
 At higher sample rates it allows proportionally fewer. Stiffness and Stretch
 each add about one plain point's cost per point, so with one of them it
 allows half as many points, and with both a third. A shell without Stretch
-adds 0.3. Past the cap the grid gets
+adds 0.3. A plate costs 7 (5.5 without HF damping), and Plate Swell adds 28
+for its stress (measured 25–31 on plates of 20–80 cells; the banded solve
+grows with the grid). Past the cap the grid gets
 coarser, which loses some high-frequency detail. Measured on the M5 Ultra,
 one performance core:
 

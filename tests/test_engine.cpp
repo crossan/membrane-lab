@@ -1073,6 +1073,60 @@ void plateInTheDrum() {
           "Membrane again: air, bottom head and shell come back", 0);
 }
 
+// Plate Swell: the plate's in-plane stress (von Karman), which carries a
+// hit's energy up into the high end as it rings. It costs more per grid
+// point, so the Grid Budget gives it a coarser grid.
+void plateSwells() {
+    auto play = [](double swell, double size, double thickness, double mass, double speed, double budget) {
+        DrumEngine e;
+        e.activate(48000.0);
+        e.setParam(membrane::kHeadType, 1.0);
+        e.setParam(membrane::kSize, size);
+        e.setParam(membrane::kPlateThickness, thickness);
+        e.setParam(membrane::kPlateSwell, swell);
+        e.setParam(membrane::kMalletMass, mass);
+        e.setParam(membrane::kHitSpeed, speed);
+        e.setParam(membrane::kGridBudget, budget);
+        e.noteOn(1.0);
+        auto out = renderSeconds(e, 1.5);
+        return std::make_tuple(out, e.membrane()->cells(), e.membrane()->params().stretchModulus, e.takeMinLimitGain());
+    };
+    // The share of the sound in its top octaves (the first difference against the signal), 1-1.5 s after the hit.
+    auto bright = [](const std::vector<float>& y) {
+        double d = 0.0, a = 0.0;
+        for (std::size_t n = 48000; n < y.size(); ++n) {
+            d += (y[n] - y[n - 1]) * (y[n] - y[n - 1]);
+            a += y[n] * y[n];
+        }
+        return std::sqrt(d / a);
+    };
+    const auto [plain, plainCells, none, g0] = play(0.0, 30.0, 1.0, 10.0, 4.0, 60.0);
+    const auto [metal, metalCells, real, g1] = play(21.5, 30.0, 1.0, 10.0, 4.0, 60.0);
+    const auto [strong, strongCells, more, g2] = play(67.0, 30.0, 1.0, 10.0, 4.0, 60.0);
+    std::printf("      30 cm, 1 mm of bronze at Grid Budget 60: %d cells plain, %d with swell; brightness %.3f, %.3f (real metal), %.3f (67%%)\n",
+                plainCells, metalCells, bright(plain), bright(metal), bright(strong));
+    check(none == 0.0 && std::fabs(real / (100e9 / 8600.0) - 1.0) < 0.01 && std::fabs(more / (100e9 / 8600.0) - 30.08) < 0.1,
+          "Swell off is no stress, 21.5% the metal's own, 67% 30 times it", real / (100e9 / 8600.0));
+    check(metalCells < plainCells, "a swelling plate gets a coarser grid for the same budget (cells)", metalCells);
+    check(bright(strong) > 2.0 * bright(plain), "with swell the ringing plate brightens (ratio)", bright(strong) / bright(plain));
+    // The hardest hit on the thinnest, biggest plate at full swell stays finite.
+    const auto [hard, hardCells, hardS, hardGain] = play(100.0, 30.0, 0.5, 50.0, 10.0, 60.0);
+    bool finite = true;
+    for (float v : hard) finite = finite && std::isfinite(v);
+    check(finite && peakOf(hard) <= 1.0f, "the hardest hit at full swell stays finite", peakOf(hard));
+    // Moving Swell while it rings retunes the plate in place.
+    DrumEngine e;
+    e.activate(48000.0);
+    e.setParam(membrane::kHeadType, 1.0);
+    e.setParam(membrane::kPlateSwell, 40.0);
+    e.noteOn(1.0);
+    renderSeconds(e, 0.3);
+    const int cells = e.membrane()->cells();
+    e.setParam(membrane::kPlateSwell, 60.0);
+    const auto after = renderSeconds(e, 0.3);
+    check(e.membrane()->cells() == cells && rms(after, 9600, 4800) > 0.0, "Swell moves while the plate rings, on the same grid", cells);
+}
+
 // The Grid Budget counts everything: both heads, the snares' touch points
 // and the shell.
 void budgetCountsEverything() {
@@ -1142,6 +1196,7 @@ int main() {
     bottomHeadInTheDrum();
     budgetCountsEverything();
     plateInTheDrum();
+    plateSwells();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);
     return failures ? 1 : 0;
 }

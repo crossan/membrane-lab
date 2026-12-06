@@ -194,7 +194,7 @@ std::vector<Knob> makeKnobs() {
     row(cHead, {{kSize, "Size"}, {kTension, "Tension"}, {kDecay, "Decay"}, {kHfDamping, "HF Damping"}, {kStiffness, "Stiffness"}, {kStretch, "Stretch"}},
         Tint::Ink, 1);
     row(cHead, {{kSize, "Size"}, {kPlateMaterial, "Metal"}, {kPlateThickness, "Thickness"}, {kPlateDecay, "Decay"}, {kHfDamping, "HF Damping"},
-                {kPlateMount, "Mount"}},
+                {kPlateMount, "Mount"}, {kPlateSwell, "Swell"}},
         Tint::Ink, 2);
     row(cPitch, {{kKeyTrack, "Key Track"}, {kSizeTrack, "Size Track"}, {kRootKey, "Root Key"}, {kGlide, "Glide"}, {kBendRange, "Bend Range"}},
         Tint::Ink);

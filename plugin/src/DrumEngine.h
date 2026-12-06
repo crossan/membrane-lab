@@ -98,6 +98,7 @@ enum ParamId : uint32_t {
     kPlateThickness = 56,
     kPlateDecay = 57,
     kPlateMount = 58,
+    kPlateSwell = 59,
     kParamCount
 };
 
@@ -204,6 +205,9 @@ inline constexpr ParamSpec kParams[kParamCount] = {
     {kPlateThickness, "Plate Thickness", "Head", 0.5, 6.0, 1.5, Applies::Live},      // mm
     {kPlateDecay, "Plate Decay", "Head", 0.5, 60.0, 12.0, Applies::Live},            // s, to fall by 60 dB
     {kPlateMount, "Plate Mount", "Head", 0.0, 1.0, 0.0, Applies::Live},              // Hung (on cords), Stand (held at its centre)
+    // The plate stretches as it bends (the tam-tam's swell): 0 = none, about 22% = the real metal,
+    // 100% = 100 times that; see swellFor().
+    {kPlateSwell, "Plate Swell", "Head", 0.0, 100.0, 0.0, Applies::Live},
 };
 
 // Plate metals: Young's modulus (Pa), density (kg/m^3), Poisson's ratio.
@@ -244,11 +248,16 @@ public:
         stopGlide(keyPitch());
         const MembraneParams p = headParams();
         const std::size_t maxSide = cellsCap(effectivePointCap(kParams[kGridBudget].max, 1.0)) + 3;
-        for (auto* set : {&heads_, &bottoms_})
-            for (auto& head : *set) {
-                head = std::make_unique<CircularMembrane<float>>(p);
-                head->reserve(maxSide);
-            }
+        // A swelling plate costs at least this much a point, so its grid is smaller.
+        const std::size_t stressSide = cellsCap(effectivePointCap(kParams[kGridBudget].max, 5.5 + kStressCost)) + 3;
+        for (auto& head : heads_) {
+            head = std::make_unique<CircularMembrane<float>>(p);
+            head->reserve(maxSide, stressSide);
+        }
+        for (auto& head : bottoms_) {
+            head = std::make_unique<CircularMembrane<float>>(p);
+            head->reserve(maxSide);
+        }
         live_ = 0;
         heads_[live_]->configure(p, std::min(wantedCells(), CircularMembrane<float>::cellsFor(p)));
         scene_ = std::make_unique<Drum<float>>(*heads_[live_]);
@@ -303,7 +312,8 @@ public:
             break;
         case kPlateMaterial:
         case kPlateThickness:
-        case kPlateMount: updateGrid(false); break;
+        case kPlateMount:
+        case kPlateSwell: updateGrid(false); break;
         case kPickup:
         case kPickupAngle:
         case kPickupSpread:
@@ -722,6 +732,8 @@ public:
         }
         p.t60 = values_[kPlateDecay];
         p.hfDamping = values_[kHfDamping] * kPlateHfScale * p.bendingStiffness;
+        p.stretchModulus = swellFor(values_[kPlateSwell]) * m.youngsModulus / m.density; // 0 = no stress
+        p.stressCoarsening = 2;
         p.sampleRate = sampleRate_;
         return p;
     }
@@ -808,11 +820,20 @@ public:
         const double x = percent / 100.0;
         return 100.0 * kMylarStretchModulus * x * x * x;
     }
+    // Plate Swell (0-100%) to a multiple of the metal's own stretch, cubic
+    // as Stretch is: the real metal at 21.5%, 100 times it at the top.
+    static double swellFor(double percent) {
+        const double x = percent / 100.0;
+        return 100.0 * x * x * x;
+    }
 
     // Measured on the M5 Ultra: a plain grid point costs 0.27 ns a sample, a
     // snare touch point about 6.3 ns (one Newton step of its own), the shell
     // about 250 ns whatever the grid.
     static constexpr double kTouchCost = 24.0, kShellCost = 940.0;
+    // A plate's in-plane stress, per grid point: its grid passes and the
+    // solve, measured at 25-31 plain points on plates of 20-80 cells.
+    static constexpr double kStressCost = 28.0;
 
     // Cost of a grid point relative to a plain one. Stiffness and stretch each
     // add about one more (measured on the M5 Ultra: stiff 1.8, stretch 2.0,
@@ -822,7 +843,8 @@ public:
         // A free plate's fourth-order update, measured at 6.6-7.8 plain
         // points per point (5.2 without HF damping); the air adds nothing
         // there, the volume sum comes with the update.
-        if (p.freeEdge) return p.hfDamping > 0 ? 7.0 : 5.5;
+        // Its in-plane stress (Plate Swell) adds kStressCost.
+        if (p.freeEdge) return (p.hfDamping > 0 ? 7.0 : 5.5) + (p.stretchModulus > 0 ? kStressCost : 0.0);
         const bool stretch = p.stretchModulus > 0;
         return 1.0 + (p.bendingStiffness > 0 ? 1.0 : 0.0) + (stretch ? 1.0 : 0.0) + (cavity && !stretch ? 0.3 : 0.0);
     }

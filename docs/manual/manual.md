@@ -76,7 +76,8 @@ To play it melodically, turn **Key Tracking** up to 100%.
 
 - **The head** is the vibrating membrane. Size, Tension, Decay, HF Damping,
   Stiffness and Stretch describe it. Or it is a metal plate, described by
-  Size, its metal and thickness, Plate Decay and HF Damping.
+  Size, its metal and thickness, Plate Decay, HF Damping, how it is held
+  and how much it swells.
 - **The mallet** hits it. Its hardness, mass and speed shape the attack.
 - **Or a bow** rubs it, for as long as you hold the key, like a friction
   drum. Exciter chooses the mallet, the bow, or both.
@@ -118,6 +119,7 @@ plate's controls in place of Tension, Decay, Stiffness and Stretch:
 | Plate Decay | 0.5–60 s | 12 s | How long it rings: the time to fall by 60 dB. |
 | HF Damping | 0–10 | 1 | How much faster high overtones die than low ones. On a plate it is gentler than on a membrane, and the same for every plate: at 1 it takes a few seconds off the brightest ringing. |
 | Plate Mount | Hung, Stand | Hung | How the plate is held. **Hung:** on cords, like a gong; it can swing as a whole. **Stand:** clamped at its centre, like a cymbal or a bell plate on a stand; the clamp is drawn at the centre of the picture. Choose Stand to bow it. |
+| Plate Swell | 0–100% | off | The tam-tam's swell. The metal stretches as the plate bends, which carries a hit's energy from the low rings up into the high ones, so the sound grows brighter after the hit. Off: none. About 22%: as much as the real metal. 100%: a hundred times that. It costs much more CPU; see below. |
 
 The plate's pitch is not one note but many, unevenly spaced. Hung, the
 lowest is a saddle shape, two opposite edges rising while the other two
@@ -313,6 +315,9 @@ use too:
 - A plate costs about seven times as much per point, but needs far fewer
   points: the default plate takes about half the CPU of the default drum.
   Big, thin plates are the costliest, and the budget makes them coarser.
+- Plate Swell makes each of the plate's points cost about five times as
+  much again, so the budget gives a swelling plate a much coarser grid,
+  with less of the high shimmer. Raise Grid Budget for big swelling plates.
 - Everything else counts too. Snares cost about as much as 24 points for
   each place a wire touches the head: 8 strands are about 5,000 points'
   worth, 24 strands about 15,000. The shell is about 1,000. The budget pays
@@ -408,6 +413,10 @@ second, so idle instances cost almost nothing.
 - **Bowed plate:** Head Plate, Plate Mount Stand, Exciter Bow, Bow
   Position 100%: bowed at the edge, as players bow a cymbal. Hold the
   note.
+- **Tam-tam:** Head Plate, Size 30 cm, Plate Thickness 1 mm, Plate Decay
+  20 s, Plate Swell 67%, Grid Budget 60k, then play softly: the high end
+  grows for a second or two after the hit. Hit harder and it is there at
+  once.
 - **Rattling plate:** Head Plate, Marble Mass 5 g, then hit it.
 - **Tuned plates:** Head Plate, Key Tracking 100%: each key makes the plate
   stiffer or softer.

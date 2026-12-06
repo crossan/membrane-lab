@@ -161,10 +161,13 @@ public:
     // Points on a side of the grid configure(p) would build. Allocates nothing.
     static std::size_t gridSideFor(const MembraneParams& p) { return static_cast<std::size_t>(cellsFor(p)) + 3; }
 
-    // Allocate every buffer for grids up to maxSide points on a side. After
-    // this, configure() with gridSideFor(p) <= maxSide, retune(), strike()
-    // and step() never allocate, so they are safe on a real-time thread.
-    void reserve(std::size_t maxSide) {
+    // Allocate every buffer for grids up to maxSide points on a side, and a
+    // plate's in-plane stress (stressCoarsening 2) up to stressSide. After
+    // this, configure() with gridSideFor(p) <= maxSide (stressSide with
+    // stress), retune(), strike() and step() never allocate, so they are
+    // safe on a real-time thread.
+    void reserve(std::size_t maxSide, std::size_t stressSide = 0) {
+        if (stressSide > 0) airy_.reserve(stressSide, 2);
         const std::size_t total = maxSide * maxSide;
         for (auto* g : {&u_, &u1_, &u2_, &lapU_, &plateA_, &plateB_, &plateC_, &wx_, &wy_, &wc_, &links_}) g->reserve(total);
         held_.reserve(total);

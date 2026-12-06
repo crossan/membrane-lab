@@ -10,6 +10,11 @@ about anything that sounds wrong, crashes, or is confusing.
 - **Bowing a plate needs less force.** On a plate, the bow now presses
   three times as hard as Bow Force says, so the default 10 N makes a plate
   on a stand sing, about as 30 N did in 0.8.0. Drum heads are unchanged.
+- **Plate Swell, the tam-tam's swell.** A new knob for the plate: the metal
+  stretches as it bends, which carries a hit's energy up into the high rings,
+  so the sound grows brighter after the hit. About 22% is the real metal;
+  higher exaggerates it. It costs a lot of CPU, so raise Grid Budget for big
+  plates. Try the Tam-tam in the manual's "Things to try", played softly.
 - **The maker's name is now "moamusic".** Hosts list Membrane under
   moamusic instead of membrane-lab: in Logic, **AU Instruments > moamusic >
   Membrane**. It is the same plugin, so your saved projects still find it.
