@@ -41,14 +41,14 @@ Start around 50% and adjust by ear.
 - **Shell Thickness:** thicker walls are stiffer, so the shell rings higher.
   They are also heavier, so they come out a little quieter. Real wooden
   shells are 3–10 mm; metal ones 1–2 mm.
-- **Shell Depth** (in the Body card) sets how deep the shell is, as well as
+- **Shell Depth** (in the Body and shell panel) sets how deep the shell is, as well as
   the air inside it. A shallow shell rings higher in its upper rings; a
   deep one is heavier, so quieter. With the drum open, the shell is a 5 cm
   hoop.
 - **Size:** a bigger drum has a wider shell, which rings lower. Notes that
   change the head's size (Size Tracking) take the shell with them.
 
-The Shell card shows the three lowest rings for the drum as it is now.
+The Body and shell panel shows the three lowest rings for the drum as it is now.
 
 ## Good to know
 

@@ -19,9 +19,10 @@ the same instrument, with the same window.
 The window is laid out the way sound moves through the drum:
 
 - **Left, the exciters** (amber): what drives the head. Choose Mallet, Bow
-  or Mallet + Bow at the top, then the Mallet, Bow and Actuator controls.
-  Whatever isn't playing is dimmed. The Playing panel says how your notes
-  play the drum with the current settings.
+  or Mallet + Bow at the top, then the Mallet, Bow and Actuator controls,
+  and Pitch: how notes tune the head. Whatever isn't playing is dimmed. The
+  Playing panel says how your notes play the drum with the current
+  settings.
 - **Centre, the membrane:** the head seen from above, with everything on it
   where it sits: the mallet's strike point (M) and the line it strikes
   along, the bow (B), the actuator (A), the marble and the two pickups
@@ -32,11 +33,12 @@ The window is laid out the way sound moves through the drum:
   shows its own motion: light where it bulges up, dark where it dips. A
   marble on a tilted drum shows where it has rolled. Beside it are the head's
   size, tension and pitch now, which notes and tracking change. Below it
-  are the Head, Pitch, and Body and marble controls.
-- **Right, the output** (teal): the pickups and the port and shell mics,
-  the snares, the shell (with the notes it rings at for the head's size
-  now), Output Gain, meters, and a light that shows when the safety limiter
-  acts.
+  are the Head controls.
+- **Right, what the head touches and what listens to it:** On the head
+  (the snares, then the marble), Body and shell (the air, the port and the
+  shell, with the notes the shell rings at for the head's size now), the
+  pickups with the port and shell mics (teal), then Output Gain, meters,
+  and a light that shows when the safety limiter acts.
 
 Every value is shown in its unit (centimetres, metres per second, grams,
 milliseconds). **Knobs:** drag up or down (hold Shift for fine changes),
@@ -154,8 +156,8 @@ See the Body appendix.
 | Shell Thickness | 1–15 mm | 6 mm | The wall. Thicker shells ring higher. |
 
 The shell is as deep as Shell Depth; with the drum open it is a 5 cm hoop.
-Its rings follow the head's size: bigger drums, lower rings. The Shell card
-shows the lowest ones. Light shells (a hoop, acrylic, a big drum) move more
+Its rings follow the head's size: bigger drums, lower rings. The Body and
+shell panel shows the lowest ones. Light shells (a hoop, acrylic, a big drum) move more
 and come out louder than heavy or metal ones. The shell listens where the
 pickups are: left and right at their angles. See the Shell appendix.
 

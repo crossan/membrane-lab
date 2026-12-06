@@ -7,21 +7,16 @@ about anything that sounds wrong, crashes, or is confusing.
 
 ## New in this version
 
-- **The drum's shell rings.** The head's pull on the rim shakes the shell,
-  which rings at its own pitches: a woody knock from maple or birch, a
-  metallic shimmer from brass or steel. Raise **Shell Mic** (in Pickups) to
-  hear it, then choose its **Material** and **Thickness** in the new Shell
-  panel, which also shows the notes it rings at. See "Shell" and the Shell
-  appendix in the manual.
-- **A bigger window**, with a bigger head to watch, and room for the Shell
-  panel.
-- **Decay now tells the truth.** The head fell by 60 dB in half the time
-  Decay showed. It still sounds exactly the same, saved projects included,
-  but Decay now shows the real time: half the number it showed before.
+- **The window is regrouped.** Pitch is now on the left, with the
+  exciters. On the right, from the top: On the head (the snares, then the
+  marble), Body and shell (Shell Depth, Port, and the shell's Material and
+  Thickness, with the notes it rings at), then Pickups just above Level.
+  The centre keeps room for new kinds of drum head to come.
 
-Version 0.4.0 brought the snares, bowing with the mouse and the moving head
-in Logic; 0.3.0 the window; 0.2.0 the bow, Size Tracking and the safety
-limiter. The manual covers them all.
+Version 0.5.0 brought the ringing shell and the bigger window, and made
+Decay show its true time; 0.4.0 the snares, bowing with the mouse and the
+moving head in Logic; 0.3.0 the window; 0.2.0 the bow, Size Tracking and
+the safety limiter. The manual covers them all.
 
 If you installed an earlier version, follow "Updating" below.
 

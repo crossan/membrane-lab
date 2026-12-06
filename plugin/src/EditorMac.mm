@@ -126,7 +126,7 @@ struct Card {
     NSRect frame;
 };
 
-enum CardId { cMallet, cBow, cActuator, cPlaying, cMembrane, cHead, cPitch, cBody, cPickups, cSnares, cShell, cLevel, cCount };
+enum CardId { cMallet, cBow, cActuator, cPitch, cPlaying, cMembrane, cHead, cOnHead, cBody, cPickups, cLevel, cCount };
 
 constexpr CGFloat kLeftX = 20, kLeftW = 340, kCentreX = 376, kCentreW = 588, kRightX = 980, kRightW = 370;
 constexpr CGFloat kCardH = 120;
@@ -137,29 +137,28 @@ const NSRect kSettingsRect = NSMakeRect(kW - 20 - 96, 10, 96, 26);
 constexpr CGFloat kHeadR = 155;
 const NSPoint kHeadCentre = NSMakePoint(kCentreX + 16 + kHeadR, 78 + 15 + kHeadR);
 
+// The centre below the Head card is kept free for other kinds of membrane.
 Card kCards[cCount] = {
     {"Mallet", NSMakeRect(kLeftX, 130, kLeftW, kCardH)},
     {"Bow", NSMakeRect(kLeftX, 262, kLeftW, kCardH)},
     {"Actuator", NSMakeRect(kLeftX, 394, kLeftW, kCardH)},
-    {"Playing", NSMakeRect(kLeftX, 526, kLeftW, 290)},
+    {"Pitch", NSMakeRect(kLeftX, 526, kLeftW, kCardH)},
+    {"Playing", NSMakeRect(kLeftX, 658, kLeftW, 158)},
     {"", NSMakeRect(kCentreX, 78, kCentreW, 2 * kHeadR + 30)},
     {"Head", NSMakeRect(kCentreX, 430, kCentreW, kCardH)},
-    {"Pitch", NSMakeRect(kCentreX, 562, kCentreW, kCardH)},
-    {"Body and marble", NSMakeRect(kCentreX, 694, kCentreW, kCardH)},
-    {"Pickups", NSMakeRect(kRightX, 78, kRightW, kCardH)},
-    {"Snares", NSMakeRect(kRightX, 210, kRightW, 206)},
-    {"Shell", NSMakeRect(kRightX, 428, kRightW, kCardH)},
-    {"Level", NSMakeRect(kRightX, 560, kRightW, 256)},
+    {"On the head", NSMakeRect(kRightX, 78, kRightW, 284)},
+    {"Body and shell", NSMakeRect(kRightX, 374, kRightW, kCardH)},
+    {"Pickups", NSMakeRect(kRightX, 506, kRightW, kCardH)},
+    {"Level", NSMakeRect(kRightX, 638, kRightW, 178)},
 };
+constexpr CGFloat kMarbleRowY = 78 + 34 + 2 * 82; // the On the head card's third row
 
 const char* cardNote(int card) {
     switch (card) {
     case cActuator: return "driven by the sidechain";
     case cPitch: return "notes, bend and MPE";
-    case cBody: return "air under the head, a ball on it";
+    case cOnHead: return "snare wires, a marble";
     case cPickups: return "two points, left and right";
-    case cSnares: return "wires under the head";
-    case cShell: return "the drum's body ringing";
     default: return "";
     }
 }
@@ -178,36 +177,30 @@ std::vector<Knob> makeKnobs() {
         Tint::Amber);
     row(cHead, {{kSize, "Size"}, {kTension, "Tension"}, {kDecay, "Decay"}, {kHfDamping, "HF Damping"}, {kStiffness, "Stiffness"}, {kStretch, "Stretch"}},
         Tint::Ink);
-    row(cPitch, {{kKeyTrack, "Key Tracking"}, {kSizeTrack, "Size Tracking"}, {kRootKey, "Root Key"}, {kGlide, "Glide"}, {kBendRange, "Bend Range"}},
+    row(cPitch, {{kKeyTrack, "Key Track"}, {kSizeTrack, "Size Track"}, {kRootKey, "Root Key"}, {kGlide, "Glide"}, {kBendRange, "Bend Range"}},
         Tint::Ink);
-    row(cBody, {{kShellDepth, "Shell Depth"}, {kPortSize, "Port"}, {kMarbleMass, "Marble"}, {kMarblePos, "Position"}, {kMarbleAngle, "Angle"},
-                {kTilt, "Tilt"}, {kTiltDirection, "Downhill"}},
-        Tint::Ink);
+    row(cBody, {{kShellDepth, "Depth"}, {kPortSize, "Port"}, {kShellMaterial, "Material"}, {kShellThickness, "Thickness"}}, Tint::Ink);
     row(cPickups, {{kPickup, "Position"}, {kPickupAngle, "Angle"}, {kPickupSpread, "Spread"}, {kPortMic, "Port Mic"}, {kShellMic, "Shell Mic"}},
         Tint::Teal);
-    { // two knobs, then the shell's modes as text
-        const NSRect f = kCards[cShell].frame;
+    { // the snares in two rows of four, then the marble in a row of five
+        const NSRect f = kCards[cOnHead].frame;
         const CGFloat w = (f.size.width - 24) / 4;
-        ks.push_back({kShellMaterial, "Material", Tint::Ink, NSMakeRect(f.origin.x + 12, f.origin.y + 34, w, 80), cShell});
-        ks.push_back({kShellThickness, "Thickness", Tint::Ink, NSMakeRect(f.origin.x + 12 + w, f.origin.y + 34, w, 80), cShell});
-    }
-    { // two rows of four
-        const NSRect f = kCards[cSnares].frame;
-        const CGFloat w = (f.size.width - 24) / 4;
-        const std::pair<uint32_t, const char*> items[] = {{kSnarePress, "Press"},      {kSnareStrands, "Strands"}, {kSnareWidth, "Width"},
+        const std::pair<uint32_t, const char*> items[] = {{kSnarePress, "Snares"},     {kSnareStrands, "Strands"}, {kSnareWidth, "Width"},
                                                           {kSnareTension, "Tension"}, {kSnareDecay, "Decay"},    {kSnarePos, "Position"},
                                                           {kSnareAngle, "Angle"}};
         int i = 0;
         for (auto [id, label] : items) {
-            ks.push_back({id, label, Tint::Ink, NSMakeRect(f.origin.x + 12 + w * (i % 4), f.origin.y + 34 + 86 * (i / 4), w, 80), cSnares});
+            ks.push_back({id, label, Tint::Ink, NSMakeRect(f.origin.x + 12 + w * (i % 4), f.origin.y + 34 + 82 * (i / 4), w, 80), cOnHead});
             ++i;
         }
+        const std::pair<uint32_t, const char*> marble[] = {
+            {kMarbleMass, "Marble"}, {kMarblePos, "Position"}, {kMarbleAngle, "Angle"}, {kTilt, "Tilt"}, {kTiltDirection, "Downhill"}};
+        const CGFloat w5 = (f.size.width - 24) / 5;
+        i = 0;
+        for (auto [id, label] : marble) ks.push_back({id, label, Tint::Stone, NSMakeRect(f.origin.x + 12 + w5 * i++, kMarbleRowY, w5, 80), cOnHead});
     }
     const NSRect level = kCards[cLevel].frame;
-    ks.push_back({kGain, "Output Gain", Tint::Teal, NSMakeRect(level.origin.x + 16, level.origin.y + 44, 110, 120), cLevel, true});
-    // Marble knobs are stone, the marble's colour on the head.
-    for (auto& k : ks)
-        if (k.id == kMarbleMass || k.id == kMarblePos || k.id == kMarbleAngle || k.id == kTilt || k.id == kTiltDirection) k.tint = Tint::Stone;
+    ks.push_back({kGain, "Output Gain", Tint::Teal, NSMakeRect(level.origin.x + 16, level.origin.y + 38, 110, 120), cLevel, true});
     return ks;
 }
 
@@ -234,6 +227,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     float envelope_;
     float meterLeft_, meterRight_;
     int limiterHold_; // ticks the limiter light stays on
+    double notedRadius_; // the head's radius the shell's note was drawn for
     float snareGlow_; // how brightly the wires are drawn: their buzz, falling away
     // Dragging.
     int dragKnob_;
@@ -318,7 +312,10 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     } else {
         [self setNeedsDisplayInRect:kCards[cMembrane].frame];
         [self setNeedsDisplayInRect:kCards[cLevel].frame];
+        if (havePicture_ && picture_.radius != notedRadius_) // notes resize the head, and the shell's modes with it
+            [self setNeedsDisplayInRect:kCards[cBody].frame];
     }
+    if (havePicture_) notedRadius_ = picture_.radius;
 }
 
 // ---- Drawing ----
@@ -373,8 +370,9 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     if (card == cMallet) return ex == 1;
     if (card == cBow) return ex == 0;
     if (card == cActuator) return id != kActDrive && values_[kActDrive] <= 0;
-    if (card == cSnares) return id != kSnarePress && values_[kSnarePress] <= 0;
-    if (card == cShell) return values_[kShellMic] <= 0;
+    if (id == kSnareStrands || id == kSnareWidth || id == kSnareTension || id == kSnareDecay || id == kSnarePos || id == kSnareAngle)
+        return values_[kSnarePress] <= 0;
+    if (id == kShellMaterial || id == kShellThickness) return values_[kShellMic] <= 0;
     switch (id) {
     case kMarblePos:
     case kMarbleAngle:
@@ -393,8 +391,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     if (card == cMallet) return ex == 1 ? @"off" : @"strikes on each note";
     if (card == cBow) return ex == 0 ? @"off" : @"while a key is held";
     if (card == cActuator && values_[kActDrive] <= 0) return @"off: raise Drive";
-    if (card == cSnares && values_[kSnarePress] <= 0) return @"off: raise Press";
-    if (card == cShell && values_[kShellMic] <= 0) return @"off: raise Shell Mic";
+    if (card == cBody) return [self shellNote];
     if (card == cLevel) return havePicture_ && picture_.awake ? @"sounding" : @"asleep: no CPU until the next note";
     return [NSString stringWithUTF8String:cardNote(card)];
 }
@@ -407,13 +404,13 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
         return;
     }
     const bool off = (c == cMallet && [self exciter] == 1) || (c == cBow && [self exciter] == 0) ||
-                     (c == cSnares && values_[kSnarePress] <= 0) || (c == cShell && values_[kShellMic] <= 0);
+                     (c == cOnHead && values_[kSnarePress] <= 0 && values_[kMarbleMass] <= 0);
     text([NSString stringWithUTF8String:kCards[c].title], NSMakeRect(f.origin.x + 16, f.origin.y + 11, 200, 18), 13,
          off ? muted() : ink(), NSFontWeightSemibold);
     text([self cardNoteFor:c], NSMakeRect(f.origin.x + 150, f.origin.y + 13, f.size.width - 166, 16), 11, muted(), NSFontWeightRegular,
          NSTextAlignmentRight);
     if (c == cPlaying) [self drawPlaying];
-    if (c == cShell) [self drawShell];
+    if (c == cOnHead) [self drawOnHead];
     if (c == cLevel) [self drawLevel];
 }
 
@@ -679,26 +676,23 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
 - (void)drawPlaying {
     const NSRect f = kCards[cPlaying].frame;
     const int ex = [self exciter];
-    NSMutableString* s = [NSMutableString string];
-    if (ex == 0) [s appendString:@"Each note strikes the head. Velocity sets how hard: Hit Speed is a full-velocity hit.\n\n"];
-    if (ex == 2) [s appendString:@"Each note strikes the head, then bows it for as long as the key is held.\n\n"];
-    if (ex >= 1) {
-        if (ex == 1) [s appendString:@"Hold a key and the bow draws through the head; let go and it lifts.\n\n"];
-        [s appendString:@"Velocity, then key pressure, sets the bow's force; slide (MPE Y) its speed, up to twice Bow Speed. "
-                        @"Or drag B on the head: it bows as fast as you move it.\n\n"];
-    }
-    [s appendString:@"Pitch bend, MPE pitch and new notes retune the ringing head.\n\n"];
-    if (values_[kSnarePress] > 0)
-        [s appendString:@"Drag S to move the snares across, \u21BB to turn them.\n\n"];
-    [s appendString:values_[kActDrive] > 0 ? @"The actuator plays the sidechain input, no note needed."
-                                           : @"Raise Actuator Drive to play the sidechain input."];
-    text(s, NSMakeRect(f.origin.x + 16, f.origin.y + 38, f.size.width - 32, f.size.height - 48), 11.5, muted());
+    NSMutableArray<NSString*>* lines = [NSMutableArray array];
+    if (ex == 0) [lines addObject:@"Notes strike the head; velocity sets how hard (Hit Speed is full velocity)."];
+    if (ex == 1) [lines addObject:@"Hold a key to bow the head; let go and the bow lifts."];
+    if (ex == 2) [lines addObject:@"Notes strike the head, then bow it while the key is held."];
+    if (ex >= 1)
+        [lines addObject:@"Velocity, then pressure, sets the bow's force; slide (MPE Y) its speed. Or drag B: it bows as fast as you move it."];
+    [lines addObject:@"Bends, MPE pitch and new notes retune the ringing head."];
+    if (values_[kSnarePress] > 0) [lines addObject:@"Drag S to move the snares across, \u21BB to turn them."];
+    [lines addObject:values_[kActDrive] > 0 ? @"The actuator plays the sidechain input, no note needed."
+                                            : @"Raise Actuator Drive to play the sidechain input."];
+    text([lines componentsJoinedByString:@"\n"], NSMakeRect(f.origin.x + 16, f.origin.y + 36, f.size.width - 32, f.size.height - 42), 11, muted());
 }
 
 - (void)drawLevel {
     const NSRect f = kCards[cLevel].frame;
     // Meters, left and right, -48 to 0 dBFS.
-    const CGFloat mx = f.origin.x + 150, top = f.origin.y + 40, h = 130;
+    const CGFloat mx = f.origin.x + 140, top = f.origin.y + 40, h = 104;
     const float peaks[2] = {meterLeft_, meterRight_};
     for (int ch = 0; ch < 2; ++ch) {
         const NSRect bar = NSMakeRect(mx + ch * 22, top, 14, h);
@@ -713,21 +707,20 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
         const CGFloat y = top + h * (-m / 48.0) - 7;
         text([NSString stringWithFormat:@"%d", m], NSMakeRect(mx + 50, y, 40, 14), 10, muted());
     }
-    // The safety limiter's light.
-    const CGFloat ly = top + h + 30;
+    // The safety limiter's light, to the right of the meters.
+    const CGFloat lx = f.origin.x + 240, lw = f.origin.x + f.size.width - 16 - lx;
     const bool on = limiterHold_ > 0;
-    NSBezierPath* light = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(f.origin.x + 16, ly + 3, 10, 10)];
+    NSBezierPath* light = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(lx, top + 3, 10, 10)];
     [(on ? amber() : rgb(58, 63, 70)) setFill];
     [light fill];
-    text(on ? @"Safety limiter acting" : @"Safety limiter idle", NSMakeRect(f.origin.x + 34, ly, 220, 16), 12, on ? ink() : muted());
-    text(@"Holds the output under 0 dBFS. Ordinary playing never reaches it; if it lights often, lower Output Gain or Hit Speed.",
-         NSMakeRect(f.origin.x + 16, ly + 22, f.size.width - 32, 32), 11, muted());
+    text(on ? @"Limiter acting" : @"Limiter idle", NSMakeRect(lx + 16, top, lw - 16, 16), 12, on ? ink() : muted());
+    text(@"Holds the output under 0 dBFS. If it lights often, lower Output Gain or Hit Speed.", NSMakeRect(lx, top + 24, lw, 96), 10.5,
+         muted());
 }
 
-// The shell's lowest modes, at the head's size now.
-- (void)drawShell {
-    const NSRect f = kCards[cShell].frame;
-    const CGFloat x = f.origin.x + 12 + 2 * (f.size.width - 24) / 4 + 8, w = f.origin.x + f.size.width - 16 - x;
+// The Body and shell card's note: the shell's lowest modes at the head's size now.
+- (NSString*)shellNote {
+    if (values_[kShellMic] <= 0) return @"shell silent: raise Shell Mic";
     const double radius = havePicture_ && picture_.cells > 0 ? picture_.radius : values_[kSize] * 1e-2;
     const bool open = values_[kShellDepth] <= 0;
     const auto material = static_cast<membrane::ShellMaterial>(std::clamp(int(std::lround(values_[kShellMaterial])), 0, 4));
@@ -735,13 +728,14 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     double modes[6];
     for (int i = 0; i < 6; ++i) modes[i] = membrane::shellModeFrequency(p, radius, 2 + i / 2, i % 2);
     std::sort(modes, modes + 6);
-    NSString* s = [NSString stringWithFormat:@"Rings at %.0f, %.0f, %.0f Hz and up.\n%@", modes[0], modes[1], modes[2],
-                                             open ? @"Open: a 5 cm hoop." : [NSString stringWithFormat:@"%.0f cm deep, as Shell Depth.", values_[kShellDepth]]];
-    NSGraphicsContext* g = [NSGraphicsContext currentContext];
-    [g saveGraphicsState];
-    if (values_[kShellMic] <= 0) CGContextSetAlpha(g.CGContext, 0.4);
-    text(s, NSMakeRect(x, f.origin.y + 40, w, 64), 11.5, muted());
-    [g restoreGraphicsState];
+    return [NSString stringWithFormat:@"shell rings at %.0f, %.0f, %.0f Hz", modes[0], modes[1], modes[2]];
+}
+
+// The line between the snares and the marble.
+- (void)drawOnHead {
+    const NSRect f = kCards[cOnHead].frame;
+    [line() setFill];
+    NSRectFill(NSMakeRect(f.origin.x + 16, kMarbleRowY - 4, f.size.width - 32, 1));
 }
 
 // ---- Mouse ----
