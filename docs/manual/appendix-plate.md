@@ -110,6 +110,6 @@ top of the range, the swell is held back a little: the plate stays calmer
 than the setting asks, rather than becoming unstable.
 
 The stretch is computed as a second field over the whole plate every
-sample, which costs about five times as much as the plate itself. Grid
+sample, which costs about two and a half times as much as the plate itself. Grid
 Budget accounts for it, so a swelling plate gets a coarser grid and loses
 some of its highest shimmer. For a big swelling plate, raise Grid Budget.

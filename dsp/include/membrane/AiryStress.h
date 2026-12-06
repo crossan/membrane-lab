@@ -34,8 +34,10 @@
 //   - the gradient of V at u, per unit area, is then
 //       -(1 / h^4) (Dxx^T(Phi b) + Dyy^T(Phi a) - 2 Dxy^T(avg(Phi) C)).
 //
-// The grid passes run in T, as the plate does; the solve in double (lap lap
-// is badly conditioned). stress() allocates nothing, and build() nothing
+// The grid passes run in T, as the plate does. The factor is built in double
+// (lap lap is badly conditioned) and kept in float for the solve: G G^T is
+// then a matrix within float rounding of B, solved exactly enough, and V and
+// its gradient come from the same solve, so they stay consistent. stress() allocates nothing, and build() nothing
 // either for a grid within what reserve() was given.
 
 #include <algorithm>
@@ -60,12 +62,15 @@ public:
         const std::size_t count = nc * nc, band = 2 * nc + 4, total = maxSide * maxSide;
         for (auto* v : {&rowBegin_, &rowEnd_}) v->reserve(maxSide);
         for (auto* v : {&cBegin_, &cEnd_, &cFirst_}) v->reserve(nc);
+        const std::size_t padded = (band + 7) / 8 * 8, blocks = count / kRows + 1;
         full_.reserve(count * (band + 1));
         lower_.reserve(count * band);
-        upper_.reserve(count * band);
         invDiag_.reserve(count);
         rhs_.reserve(count);
-        x_.reserve(count + 2 * band);
+        g_.reserve((blocks * kRows) * (padded + kPad));
+        blockInv_.reserve(blocks * kRows * kRows);
+        y_.reserve(kPad + padded + blocks * kRows);
+        rhsF_.reserve(blocks * kRows);
         phiGrid_.reserve(nc * nc);
         for (auto* g : {&a_, &b_, &c_, &l_, &phiFine_, &p_, &q_, &e_}) g->reserve(total);
     }
@@ -155,7 +160,6 @@ public:
         // substitutions are fixed-length vector loops: G(a, a - band + k) at
         // lower_[a * band + k]; the diagonal's inverse in invDiag_.
         lower_.assign(count_ * band_, 0.0);
-        upper_.assign(count_ * band_, 0.0);
         invDiag_.assign(count_, 0.0);
         auto G = [&](std::size_t a, std::size_t c) -> double& { return full[a * (band_ + 1) + (c + band_ - a)]; };
         for (std::size_t a = 0; a < count_; ++a) {
@@ -172,14 +176,42 @@ public:
                 }
             }
             invDiag_[a] = 1.0 / G(a, a);
-            for (std::size_t c = lo; c < a; ++c) {
-                lower_[a * band_ + (c + band_ - a)] = G(a, c);
-                upper_[c * band_ + (a - c - 1)] = G(a, c); // G^T(c, a), a after c
-            }
+            for (std::size_t c = lo; c < a; ++c) lower_[a * band_ + (c + band_ - a)] = G(a, c);
         }
         const std::size_t total = n * n;
         for (auto* g : {&a_, &b_, &c_, &l_, &phiFine_, &p_, &q_, &e_}) g->assign(total, T(0));
-        x_.assign(band_ + count_ + band_, 0.0); // padded with zeros in front and behind
+        // The factor for the solve, in float: row a holds G(a, a - bp + k) at
+        // g_[a * stride + kPad + k], bp the band rounded up to 8, with kPad
+        // zeros in front of each row (the back pass reads up to kRows - 1 of
+        // them). Rows past the last are zero.
+        bp_ = (band_ + 7) / 8 * 8;
+        stride_ = bp_ + kPad;
+        const std::size_t blocks = (count_ + kRows - 1) / kRows;
+        g_.assign(blocks * kRows * stride_, 0.0f);
+        for (std::size_t a = 0; a < count_; ++a)
+            for (std::size_t k = 0; k < band_; ++k) g_[a * stride_ + kPad + (bp_ - band_) + k] = static_cast<float>(lower_[a * band_ + k]);
+        // Each diagonal kRows x kRows block of G inverted (lower triangular;
+        // rows past the last are the identity, so their y and phi stay 0).
+        blockInv_.assign(blocks * kRows * kRows, 0.0f);
+        for (std::size_t bk = 0; bk < blocks; ++bk) {
+            double L[kRows][kRows] = {}, X[kRows][kRows] = {};
+            for (std::size_t i = 0; i < kRows; ++i) {
+                const std::size_t a = bk * kRows + i;
+                for (std::size_t q = 0; q < i; ++q)
+                    if (a < count_ && i - q <= band_) L[i][q] = lower_[a * band_ + (band_ - (i - q))];
+                L[i][i] = a < count_ ? 1.0 / invDiag_[a] : 1.0;
+            }
+            for (std::size_t col = 0; col < kRows; ++col)
+                for (std::size_t i = col; i < kRows; ++i) {
+                    double sum = i == col ? 1.0 : 0.0;
+                    for (std::size_t q = col; q < i; ++q) sum -= L[i][q] * X[q][col];
+                    X[i][col] = sum / L[i][i];
+                }
+            for (std::size_t i = 0; i < kRows; ++i)
+                for (std::size_t q = 0; q <= i; ++q) blockInv_[(bk * kRows + i) * kRows + q] = static_cast<float>(X[i][q]);
+        }
+        y_.assign(kPad + bp_ + blocks * kRows, 0.0f);
+        rhsF_.assign(blocks * kRows, 0.0f);
         rhs_.assign(count_, 0.0);
         phiGrid_.assign(nc_ * nc_, T(0));
     }
@@ -232,39 +264,12 @@ public:
                 }
             }
         }
-        // Solve B phi = rhs: G y = rhs, then G^T phi = y, both as dot products
-        // over a fixed band (rows of G^T stored after the diagonal in upper_).
-        const std::size_t band = band_;
-        double* __restrict x = x_.data() + band; // x[-band .. -1] are zero
-        const double* __restrict low = lower_.data();
-        for (std::size_t a = 0; a < count_; ++a) {
-            const double* __restrict r = low + a * band;
-            const double* __restrict xs = x + a - band;
-            double dot = 0.0;
-            {
-#if defined(__clang__)
-#pragma clang fp reassociate(on)
-#endif
-                for (std::size_t k = 0; k < band; ++k) dot += r[k] * xs[k];
-            }
-            x[a] = (rhs_[a] - dot) * invDiag_[a];
-        }
-        const double* __restrict up = upper_.data();
-        for (std::size_t a = count_; a-- > 0;) {
-            const double* __restrict r = up + a * band;
-            const double* __restrict xs = x + a + 1;
-            double dot = 0.0;
-            {
-#if defined(__clang__)
-#pragma clang fp reassociate(on)
-#endif
-                for (std::size_t k = 0; k < band; ++k) dot += r[k] * xs[k];
-            }
-            x[a] = (x[a] - dot) * invDiag_[a];
-        }
+        for (std::size_t a = 0; a < count_; ++a) rhsF_[a] = static_cast<float>(rhs_[a]);
+        solve();
+        const float* __restrict x = y_.data() + kPad + bp_; // phi
         // V = -(1/4) <Phi, R l>, area-weighted on the coarse grid.
         double v = 0.0;
-        for (std::size_t a = 0; a < count_; ++a) v += x[a] * rhs_[a];
+        for (std::size_t a = 0; a < count_; ++a) v += static_cast<double>(x[a]) * rhs_[a];
         v *= -0.25 * (H_ * H_) / scale;
         if (!gradient) return v;
         // Phi on the coarse grid (zero off the plate), then on the fine one.
@@ -325,6 +330,67 @@ public:
     }
 
 private:
+    // B phi = rhs, B = G G^T, in float, kRows rows at a time, into y_.
+    // Forward, G y = rhs: the block's rows' dot products over the band (the
+    // block's own entries of y zeroed first, so they add nothing) run side by
+    // side, then the inverted diagonal block. Back, G^T phi = y, by G's rows:
+    // a block's phi from its inverted block, then its rows taken off the y
+    // before it in one pass, the entries the next block needs first.
+    void solve() {
+        const std::size_t bp = bp_, S = stride_, blocks = (count_ + kRows - 1) / kRows;
+        float* __restrict y = y_.data() + kPad + bp; // y[-bp - kPad .. -1] stay zero
+        const float* __restrict G = g_.data();
+        for (std::size_t b = 0; b < blocks; ++b) {
+            const std::size_t a0 = b * kRows;
+            for (std::size_t i = 0; i < kRows; ++i) y[a0 + i] = 0.0f;
+            float acc[kRows][8] = {};
+            const float* r[kRows];
+            const float* xs[kRows];
+            for (std::size_t i = 0; i < kRows; ++i) {
+                r[i] = G + (a0 + i) * S + kPad;
+                xs[i] = y + a0 + i - bp;
+            }
+            for (std::size_t k = 0; k < bp; k += 8)
+                for (std::size_t i = 0; i < kRows; ++i)
+                    for (std::size_t j = 0; j < 8; ++j) acc[i][j] += r[i][k + j] * xs[i][k + j];
+            float v[kRows];
+            for (std::size_t i = 0; i < kRows; ++i) {
+                float dot = 0.0f;
+                for (std::size_t j = 0; j < 8; ++j) dot += acc[i][j];
+                v[i] = rhsF_[a0 + i] - dot;
+            }
+            const float* inv = blockInv_.data() + b * kRows * kRows;
+            for (std::size_t i = 0; i < kRows; ++i) {
+                float sum = 0.0f;
+                for (std::size_t q = 0; q <= i; ++q) sum += inv[i * kRows + q] * v[q];
+                y[a0 + i] = sum;
+            }
+        }
+        for (std::size_t b = blocks; b-- > 0;) {
+            const std::size_t a0 = b * kRows;
+            const float* inv = blockInv_.data() + b * kRows * kRows;
+            float p[kRows];
+            for (std::size_t i = 0; i < kRows; ++i) {
+                float sum = 0.0f;
+                for (std::size_t q = i; q < kRows; ++q) sum += inv[q * kRows + i] * y[a0 + q]; // the transpose
+                p[i] = sum;
+            }
+            for (std::size_t i = 0; i < kRows; ++i) y[a0 + i] = p[i];
+            // y[a0 - bp + m] -= sum_i G(a0 + i, a0 - bp + m) p[i]: row i's entry is at m - i.
+            static_assert(kRows == 4, "the back pass is written for blocks of 4");
+            const float* row = G + a0 * S + kPad;
+            const float* __restrict r0 = row;
+            const float* __restrict r1 = row + S - 1;
+            const float* __restrict r2 = row + 2 * S - 2;
+            const float* __restrict r3 = row + 3 * S - 3;
+            float* __restrict ys = y + a0 - bp;
+            const float p0 = p[0], p1 = p[1], p2 = p[2], p3 = p[3];
+            for (std::size_t m = bp - kRows; m < bp; ++m) ys[m] -= (r0[m] * p0 + r1[m] * p1) + (r2[m] * p2 + r3[m] * p3);
+            for (std::size_t m = 0; m < bp - kRows; ++m) ys[m] -= (r0[m] * p0 + r1[m] * p1) + (r2[m] * p2 + r3[m] * p3);
+        }
+        for (std::size_t k = 0; k < kPad + bp; ++k) y_[k] = 0.0f; // the back pass wrote into the padding
+    }
+
     std::size_t fine(std::size_t I) const { return origin_ + m_ * (I - 2); }
     std::size_t coarse(std::size_t i) const { return (i - origin_) / m_ + 2; }
 
@@ -333,8 +399,11 @@ private:
     std::vector<std::size_t> rowBegin_, rowEnd_;
     std::vector<std::size_t> cBegin_, cEnd_, cFirst_; // coarse rows: plate nodes [begin, end), first unknown
     std::vector<double> full_;                         // B, then G, while building
-    std::vector<double> lower_, upper_, invDiag_;      // G below the diagonal, G^T above it (padded rows), 1 / diagonal
-    std::vector<double> x_, rhs_;                      // the solve: band zeros, then the unknowns
+    static constexpr std::size_t kRows = 4, kPad = 8;  // the solve's blocks, and the zeros before each row
+    std::size_t bp_ = 0, stride_ = 0;                  // the band rounded up to 8; a row of g_
+    std::vector<double> lower_, invDiag_;              // G below the diagonal (padded rows), 1 / diagonal, while building
+    std::vector<double> rhs_;
+    std::vector<float> g_, blockInv_, y_, rhsF_;       // the solve (see build())
     std::vector<T> a_, b_, c_, l_, phiFine_, p_, q_, e_; // fine-grid fields
     std::vector<T> phiGrid_;                           // Phi on the coarse grid, zero off the plate
 };

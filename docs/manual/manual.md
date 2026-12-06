@@ -315,8 +315,8 @@ use too:
 - A plate costs about seven times as much per point, but needs far fewer
   points: the default plate takes about half the CPU of the default drum.
   Big, thin plates are the costliest, and the budget makes them coarser.
-- Plate Swell makes each of the plate's points cost about five times as
-  much again, so the budget gives a swelling plate a much coarser grid,
+- Plate Swell makes each of the plate's points cost nearly four times as
+  much, so the budget gives a swelling plate a much coarser grid,
   with less of the high shimmer. Raise Grid Budget for big swelling plates.
 - Everything else counts too. Snares cost about as much as 24 points for
   each place a wire touches the head: 8 strands are about 5,000 points'

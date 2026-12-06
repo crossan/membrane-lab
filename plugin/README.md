@@ -252,8 +252,8 @@ the grid.
 At higher sample rates it allows proportionally fewer. Stiffness and Stretch
 each add about one plain point's cost per point, so with one of them it
 allows half as many points, and with both a third. A shell without Stretch
-adds 0.3. A plate costs 7 (5.5 without HF damping), and Plate Swell adds 28
-for its stress (measured 25–31 on plates of 20–80 cells; the banded solve
+adds 0.3. A plate costs 7 (5.5 without HF damping), and Plate Swell adds 18
+for its stress (measured 15–21 on plates of 20–80 cells; the banded solve
 grows with the grid). Past the cap the grid gets
 coarser, which loses some high-frequency detail. Measured on the M5 Ultra,
 one performance core:

@@ -832,8 +832,8 @@ public:
     // about 250 ns whatever the grid.
     static constexpr double kTouchCost = 24.0, kShellCost = 940.0;
     // A plate's in-plane stress, per grid point: its grid passes and the
-    // solve, measured at 25-31 plain points on plates of 20-80 cells.
-    static constexpr double kStressCost = 28.0;
+    // solve, measured at 15-21 plain points on plates of 20-80 cells.
+    static constexpr double kStressCost = 18.0;
 
     // Cost of a grid point relative to a plain one. Stiffness and stretch each
     // add about one more (measured on the M5 Ultra: stiff 1.8, stretch 2.0,
