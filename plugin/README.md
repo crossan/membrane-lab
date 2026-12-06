@@ -102,6 +102,10 @@ it for each package, so reports name the build.
 | Bottom Decay | 0.025–10 s, to fall by 60 dB | 1.5 s | at once |
 | Bottom Mic | 0–100%, the bottom head in the mix | 0% | at once |
 | Snares On | Top, Bottom (when there is a bottom head) | Bottom | at once (moves them) |
+| Head Type | Membrane, Plate (a free metal plate on cords: no air, shell or bottom head) | Membrane | at once (a new grid: waits for a mallet still on the head) |
+| Plate Material | Bronze, Brass, Steel, Aluminium | Bronze | at once (a new grid) |
+| Plate Thickness | 0.5–6 mm | 1.5 mm | at once (a new grid) |
+| Plate Decay | 0.5–60 s, to fall by 60 dB | 12 s | at once |
 
 Decay is stored as twice its time to fall by 60 dB, and shown as the true
 time: up to 0.4.0 the head's loss was set as if Decay were twice what it

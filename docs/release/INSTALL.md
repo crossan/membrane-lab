@@ -7,27 +7,23 @@ about anything that sounds wrong, crashes, or is confusing.
 
 ## New in this version
 
-- **A bottom head.** Switch on **Bottom Head** (in the new panel below the
-  Head controls) for a second, resonant head closing the shell, joined to
-  the top one by the air inside, so it needs Shell Depth. The drum rings
-  longer and fuller; tune it against the top head with **Bottom Tune**,
-  and hear it directly with **Bottom Mic**. Its own picture shows it move.
-  See "Bottom head" and the Bottom head appendix in the manual.
-- **Snares underneath**, as on a real snare drum: with a bottom head, the
-  wires lie on it (**Snares On**: Bottom), and the air carries the hit to
-  them. Their handles are drawn on the bottom head's picture.
-- **Grid Budget now counts everything:** a bottom head, the snares and the
-  shell. Big drums with many snare strands may sound a little less
-  detailed than before, but they stay within the CPU you set.
-- **The window is regrouped.** Pitch is now on the left, with the
-  exciters. On the right, from the top: On the head (the snares, then the
-  marble), Body and shell (Shell Depth, Port, and the shell's Material and
-  Thickness, with the notes it rings at), then Pickups just above Level.
+- **A metal plate.** In the Head panel, switch **Membrane / Plate** to
+  Plate: the head becomes a round metal plate hung on cords, like a gong
+  or a bell plate, with rings that spread far apart and last a long time.
+  Choose its **Metal** (bronze, brass, steel or aluminium), **Thickness**
+  and **Decay**; Size and HF Damping work as before. The window shows the
+  plate's lowest ring. The mallet, bow, actuator, marble and snares all
+  play it; the shell, the air and the bottom head are dimmed, since a plate
+  hangs free. Try bowing it near the edge. See "Plate" and the Plate
+  appendix in the manual.
+- Your drum settings are kept while the plate is on: switch back to
+  Membrane and the drum is as you left it.
 
-Version 0.5.0 brought the ringing shell and the bigger window, and made
-Decay show its true time; 0.4.0 the snares, bowing with the mouse and the
-moving head in Logic; 0.3.0 the window; 0.2.0 the bow, Size Tracking and
-the safety limiter. The manual covers them all.
+Version 0.6.0 brought the bottom head, snares underneath it and a Grid
+Budget that counts everything; 0.5.0 the ringing shell and the bigger
+window; 0.4.0 the snares, bowing with the mouse and the moving head in
+Logic; 0.3.0 the window; 0.2.0 the bow, Size Tracking and the safety
+limiter. The manual covers them all.
 
 If you installed an earlier version, follow "Updating" below.
 

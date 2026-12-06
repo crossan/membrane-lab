@@ -93,6 +93,10 @@ enum ParamId : uint32_t {
     kBottomDecay = 51,
     kBottomMic = 52,
     kSnareSide = 53,
+    kHeadType = 54,
+    kPlateMaterial = 55,
+    kPlateThickness = 56,
+    kPlateDecay = 57,
     kParamCount
 };
 
@@ -192,6 +196,23 @@ inline constexpr ParamSpec kParams[kParamCount] = {
     {kBottomDecay, "Bottom Decay", "Bottom Head", 0.025, 10.0, 1.5, Applies::Live},  // s, its time to fall by 60 dB
     {kBottomMic, "Bottom Mic", "Bottom Head", 0.0, 100.0, 0.0, Applies::Live},       // %, the bottom head in the mix
     {kSnareSide, "Snares On", "Snares", 0.0, 1.0, 1.0, Applies::Live},               // Top, Bottom (when there is one)
+    // A metal plate in place of the head: no tension, bending only, hanging free on soft cords
+    // (a gong, a tam-tam). Size and HF Damping are shared with the head; notes move its pitch.
+    {kHeadType, "Head Type", "Head", 0.0, 1.0, 0.0, Applies::Live},                  // Membrane, Plate
+    {kPlateMaterial, "Plate Material", "Head", 0.0, 3.0, 0.0, Applies::Live},        // Bronze, Brass, Steel, Aluminium
+    {kPlateThickness, "Plate Thickness", "Head", 0.5, 6.0, 1.5, Applies::Live},      // mm
+    {kPlateDecay, "Plate Decay", "Head", 0.5, 60.0, 12.0, Applies::Live},            // s, to fall by 60 dB
+};
+
+// Plate metals: Young's modulus (Pa), density (kg/m^3), Poisson's ratio.
+struct PlateMetal {
+    double youngsModulus, density, poisson;
+};
+inline constexpr PlateMetal kPlateMetals[4] = {
+    {100e9, 8600.0, 0.34}, // bronze (bell and cymbal bronze)
+    {100e9, 8500.0, 0.34}, // brass
+    {200e9, 7850.0, 0.29}, // steel
+    {69e9, 2700.0, 0.33},  // aluminium
 };
 
 // Decay's stored value to the head's time to fall by 60 dB, s; see kParams.
@@ -200,10 +221,12 @@ constexpr double decaySeconds(double stored) { return 0.5 * stored; }
 // Parameters that take whole numbers: semitones, choices, wires.
 constexpr bool isStepped(uint32_t id) {
     return id == kRootKey || id == kBendRange || id == kExciter || id == kSnareStrands || id == kShellMaterial || id == kBottomHead ||
-           id == kSnareSide;
+           id == kSnareSide || id == kHeadType || id == kPlateMaterial;
 }
 // Choices, shown by name.
-constexpr bool isChoice(uint32_t id) { return id == kExciter || id == kShellMaterial || id == kBottomHead || id == kSnareSide; }
+constexpr bool isChoice(uint32_t id) {
+    return id == kExciter || id == kShellMaterial || id == kBottomHead || id == kSnareSide || id == kHeadType || id == kPlateMaterial;
+}
 
 class DrumEngine {
 public:
@@ -264,7 +287,19 @@ public:
         values_[id] = value;
         if (kParams[id].applies == Applies::NextHit || !active()) return;
         switch (id) {
-        case kDecay: live().setT60(decaySeconds(value)); break;
+        case kDecay:
+            if (!plate()) live().setT60(decaySeconds(value));
+            break;
+        case kPlateDecay:
+            if (plate()) live().setT60(value);
+            break;
+        case kHeadType: // a new grid: the vibration carries over; a plate has no air or shell
+            updateGrid(false);
+            applyCavity();
+            applyShell();
+            break;
+        case kPlateMaterial:
+        case kPlateThickness: updateGrid(false); break;
         case kPickup:
         case kPickupAngle:
         case kPickupSpread:
@@ -475,7 +510,7 @@ public:
             std::fill(right, right + frames, 0.0f);
             return;
         }
-        const float gain = static_cast<float>(kOutputScale * std::pow(10.0, values_[kGain] / 20.0));
+        const float gain = static_cast<float>(kOutputScale * std::pow(10.0, values_[kGain] / 20.0) * plateGain());
         float peak = 0.0f;
         bool broken = false;
         hit_.fresh = false;
@@ -575,8 +610,11 @@ public:
         const CircularMembrane<float>& head = *heads_[live_];
         if (p.awake) head.sampleDisplacement(HeadPicture::kSide, p.u);
         else std::fill(std::begin(p.u), std::end(p.u), 0.0f);
+        if (p.awake && head.params().freeEdge) withoutSwing(p.u);
         p.radius = static_cast<float>(head.params().radius);
         p.waveSpeed = static_cast<float>(head.params().waveSpeed);
+        p.plate = head.params().freeEdge;
+        p.stiffness = static_cast<float>(head.params().bendingStiffness);
         p.cells = head.cells();
         const auto& marble = scene_->marble();
         p.marbleOn = marble.on();
@@ -590,6 +628,34 @@ public:
         else std::fill(std::begin(p.bottomU), std::end(p.bottomU), 0.0f);
         p.bottomWaveSpeed = bottom ? static_cast<float>(bottom->params().waveSpeed) : 0.0f;
     }
+    // A plate's picture without its swing on the cords (its rise and tilt,
+    // fitted over the disc), which would hide the ringing.
+    static void withoutSwing(float* u) {
+        constexpr int n = HeadPicture::kSide;
+        auto at = [](int i) { return (i + 0.5) * 2.0 / n - 1.0; };
+        double s0 = 0, sx = 0, sy = 0, xx = 0, yy = 0;
+        int count = 0;
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                const double x = at(i), y = at(j);
+                if (x * x + y * y >= 1.0) continue;
+                const double v = u[j * n + i];
+                s0 += v;
+                sx += v * x;
+                sy += v * y;
+                xx += x * x;
+                yy += y * y;
+                ++count;
+            }
+        if (count == 0) return;
+        const double a = s0 / count, b = sx / xx, c = sy / yy;
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                const double x = at(i), y = at(j);
+                if (x * x + y * y < 1.0) u[j * n + i] -= static_cast<float>(a + b * x + c * y);
+            }
+    }
+
     // The lowest gain the safety limiter has applied since the last call: 1
     // if it never acted. For tests.
     float takeMinLimitGain() {
@@ -601,6 +667,7 @@ public:
     // The head the current settings describe (gridScale 1: the grid is chosen
     // by wantedCells()).
     MembraneParams headParams() const {
+        if (plate()) return plateParams(pitch());
         MembraneParams p;
         p.radius = radius();
         p.waveSpeed = waveSpeedAt(pitch());
@@ -617,15 +684,66 @@ public:
     // will reach, so the glide itself only retunes. Otherwise headParams().
     MembraneParams gridParams() const {
         MembraneParams p = headParams();
-        if (gliding_) p.waveSpeed = waveSpeedAt(std::max(pitch(), pitch() - notePitch_ + glideTop_));
+        if (gliding_) {
+            const double top = std::max(pitch(), pitch() - notePitch_ + glideTop_);
+            if (plate()) p.bendingStiffness = plateParams(top).bendingStiffness;
+            else p.waveSpeed = waveSpeedAt(top);
+        }
         return p;
+    }
+
+    // Whether the head is a metal plate (Head Type).
+    bool plate() const { return values_[kHeadType] > 0.5; }
+
+    // The plate the settings describe, moved by `semitones` (its pitch goes
+    // as its stiffness): the metal at Plate Thickness, hung on cords that
+    // let it swing at 2 Hz, its loss Plate Decay and HF Damping (gentler).
+    MembraneParams plateParams(double semitones) const {
+        const PlateMetal& m = kPlateMetals[std::clamp(static_cast<int>(std::lround(values_[kPlateMaterial])), 0, 3)];
+        const double thickness = values_[kPlateThickness] * 1e-3;
+        MembraneParams p;
+        p.radius = radius();
+        p.freeEdge = true;
+        p.waveSpeed = 0.0;
+        p.poisson = m.poisson;
+        p.density = m.density * thickness;
+        const double kappa = plateStiffnessOf(m.youngsModulus, thickness, m.poisson, m.density) * std::pow(2.0, semitones / 12.0);
+        p.bendingStiffness = std::clamp(kappa, kPlateStiffnessMin, kPlateStiffnessMax);
+        p.suspension = 2.0;
+        p.suspensionDamping = 0.3;
+        p.t60 = values_[kPlateDecay];
+        p.hfDamping = values_[kHfDamping] * kPlateHfScale * p.bendingStiffness;
+        p.sampleRate = sampleRate_;
+        return p;
+    }
+    // A plate's stiffness, m^2/s, within two octaves past the thinnest and
+    // thickest plates: 0.5 mm of bronze (0.52) to 6 mm of aluminium (9.3).
+    static constexpr double kPlateStiffnessMin = 0.13, kPlateStiffnessMax = 37.0;
+    // HF Damping on a plate, per unit and per m^2/s of its stiffness. On a
+    // plate a mode's frequency goes as stiffness x wavenumber^2, and this
+    // loss as hfDamping x wavenumber^2, so scaled by the stiffness the loss
+    // goes as the frequency alone, whatever the plate: at 1, about 0.4/s
+    // per kHz (a 1 kHz mode would ring 17 s on this alone, 10 kHz 1.7 s).
+    // The membrane's scale would take a 12 s plate down to about 5 s.
+    static constexpr double kPlateHfScale = 6.4e-5;
+    // A heavy plate hardly moves under the mallet: 6 mm of bronze would be
+    // 27 dB below 0.5 mm. Its sound is scaled by its mass per area against
+    // 1.5 mm of bronze, which leaves about 5 dB between them.
+    double plateGain() const {
+        if (!plate()) return 1.0;
+        constexpr double reference = 8600.0 * 1.5e-3;
+        const PlateMetal& m = kPlateMetals[std::clamp(static_cast<int>(std::lround(values_[kPlateMaterial])), 0, 3)];
+        return m.density * values_[kPlateThickness] * 1e-3 / reference;
     }
 
     // The bottom head the settings describe: the top head's, tuned Bottom
     // Tune apart, with its own decay.
     MembraneParams bottomParams() const { return asBottom(headParams()); }
     // Whether there is a bottom head: switched on, and air to join it to the top.
-    bool bottomOn() const { return values_[kBottomHead] > 0.5 && values_[kShellDepth] > 0.0; }
+    bool bottomOn() const { return values_[kBottomHead] > 0.5 && airOn(); }
+    // Air under the head: a shell with depth, so not a plate, which hangs free.
+    bool airOn() const { return values_[kShellDepth] > 0.0 && !plate(); }
+    bool shellOn() const { return values_[kShellMic] > 0.0 && !plate(); }
 
     // Cells across the diameter, the same for both heads: as fine as the
     // stability limits allow, but within the Grid Budget (pointCap()).
@@ -641,7 +759,7 @@ public:
     // then shares the rest between the heads by their cost per point. It
     // always leaves the heads at least a quarter of it.
     double pointCap() const {
-        const bool air = values_[kShellDepth] > 0.0;
+        const bool air = airOn();
         double perPoint = costPerPoint(gridParams(), air);
         if (bottomOn()) perPoint += costPerPoint(asBottom(gridParams()), air);
         return effectivePointCap(values_[kGridBudget], perPoint, fixedWork());
@@ -653,7 +771,7 @@ public:
     double fixedWork() const {
         double work = 0.0;
         if (scene_ && scene_->snares().on()) work += kTouchCost * scene_->snares().nodes(); // the most touch points any grid gives
-        if (values_[kShellMic] > 0.0) work += kShellCost;
+        if (shellOn()) work += kShellCost;
         return work;
     }
 
@@ -686,6 +804,10 @@ public:
     // both 2.6). The air cavity's even push on the whole head is one more
     // pass, about 0.3, except with stretch, whose pass it shares.
     static double costPerPoint(const MembraneParams& p, bool cavity) {
+        // A free plate's fourth-order update, measured at 6.6-7.8 plain
+        // points per point (5.2 without HF damping); the air adds nothing
+        // there, the volume sum comes with the update.
+        if (p.freeEdge) return p.hfDamping > 0 ? 7.0 : 5.5;
         const bool stretch = p.stretchModulus > 0;
         return 1.0 + (p.bendingStiffness > 0 ? 1.0 : 0.0) + (stretch ? 1.0 : 0.0) + (cavity && !stretch ? 0.3 : 0.0);
     }
@@ -853,10 +975,10 @@ private:
         scene_->setSnares(s);
     }
 
-    // The shell from its settings, or none when Shell Mic is 0. A shell
-    // already on keeps ringing.
+    // The shell from its settings, or none when Shell Mic is 0 or the head
+    // is a plate (hung free, it has no shell). A shell already on keeps ringing.
     void applyShell() {
-        if (values_[kShellMic] <= 0.0) {
+        if (!shellOn()) {
             scene_->removeShell();
             return;
         }
@@ -890,7 +1012,7 @@ private:
     // air's motion. Allocates nothing.
     void applyCavity() {
         CavityParams c;
-        c.volume = 3.141592653589793 * radius() * radius() * values_[kShellDepth] * 1e-2;
+        c.volume = airOn() ? 3.141592653589793 * radius() * radius() * values_[kShellDepth] * 1e-2 : 0.0;
         c.portRadius = values_[kPortSize] * 1e-2;
         c.portLength = 0.01; // a shell wall about 1 cm thick
         scene_->setCavity(c);

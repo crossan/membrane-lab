@@ -119,6 +119,7 @@ struct Knob {
     NSRect slot; // the knob, its label and value
     int card;
     bool big = false;
+    int shows = 0; // 0 always; 1 with a membrane, 2 with a plate (Head Type)
 };
 
 struct Card {
@@ -148,6 +149,8 @@ const Disc kBottomDisc = {NSMakePoint(kCentreX + 20 + kBottomR, kBottomY + 42 + 
 constexpr CGFloat kBottomCtlX = kCentreX + 244, kBottomCtlW = kCentreX + kCentreW - 16 - kBottomCtlX;
 const NSRect kBottomOnRect = NSMakeRect(kBottomCtlX, kBottomY + 38, 116, 28);
 const NSRect kSnareSideRect = NSMakeRect(kBottomCtlX + 128, kBottomY + 38, kBottomCtlW - 128, 28);
+// Head Type, in the Head card's title row.
+const NSRect kHeadTypeRect = NSMakeRect(kCentreX + kCentreW - 16 - 190, 430 + 7, 190, 24);
 
 Card kCards[cCount] = {
     {"Mallet", NSMakeRect(kLeftX, 130, kLeftW, kCardH)},
@@ -177,18 +180,21 @@ const char* cardNote(int card) {
 
 std::vector<Knob> makeKnobs() {
     std::vector<Knob> ks;
-    auto row = [&](int card, std::initializer_list<std::pair<uint32_t, const char*>> items, Tint tint) {
+    auto row = [&](int card, std::initializer_list<std::pair<uint32_t, const char*>> items, Tint tint, int shows = 0) {
         const NSRect f = kCards[card].frame;
         const CGFloat inner = f.size.width - 24, w = inner / items.size();
         int i = 0;
-        for (auto [id, label] : items) ks.push_back({id, label, tint, NSMakeRect(f.origin.x + 12 + w * i++, f.origin.y + 34, w, 80), card});
+        for (auto [id, label] : items)
+            ks.push_back({id, label, tint, NSMakeRect(f.origin.x + 12 + w * i++, f.origin.y + 34, w, 80), card, false, shows});
     };
     row(cMallet, {{kStrike, "Strike"}, {kHardness, "Hardness"}, {kMalletMass, "Mass"}, {kHitSpeed, "Hit Speed"}}, Tint::Amber);
     row(cBow, {{kBowForce, "Force"}, {kBowSpeed, "Speed"}, {kBowPos, "Position"}, {kBowAngle, "Angle"}, {kBowRod, "Rod Mass"}}, Tint::Amber);
     row(cActuator, {{kActDrive, "Drive"}, {kActPos, "Position"}, {kActAngle, "Angle"}, {kActPreload, "Preload"}, {kActResonance, "Resonance"}},
         Tint::Amber);
     row(cHead, {{kSize, "Size"}, {kTension, "Tension"}, {kDecay, "Decay"}, {kHfDamping, "HF Damping"}, {kStiffness, "Stiffness"}, {kStretch, "Stretch"}},
-        Tint::Ink);
+        Tint::Ink, 1);
+    row(cHead, {{kSize, "Size"}, {kPlateMaterial, "Metal"}, {kPlateThickness, "Thickness"}, {kPlateDecay, "Decay"}, {kHfDamping, "HF Damping"}},
+        Tint::Ink, 2);
     row(cPitch, {{kKeyTrack, "Key Track"}, {kSizeTrack, "Size Track"}, {kRootKey, "Root Key"}, {kGlide, "Glide"}, {kBendRange, "Bend Range"}},
         Tint::Ink);
     row(cBody, {{kShellDepth, "Depth"}, {kPortSize, "Port"}, {kShellMaterial, "Material"}, {kShellThickness, "Thickness"}}, Tint::Ink);
@@ -354,8 +360,11 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     for (int c = 0; c < cCount; ++c)
         if (NSIntersectsRect(dirty, kCards[c].frame)) [self drawCard:c];
     for (std::size_t i = 0; i < knobs_.size(); ++i)
-        if (NSIntersectsRect(dirty, knobs_[i].slot)) [self drawKnob:knobs_[i]];
+        if ([self shown:knobs_[i]] && NSIntersectsRect(dirty, knobs_[i].slot)) [self drawKnob:knobs_[i]];
 }
+
+- (bool)plate { return values_[kHeadType] > 0.5; }
+- (bool)shown:(const Knob&)k { return k.shows == 0 || k.shows == ([self plate] ? 2 : 1); }
 
 - (void)drawHeader {
     text(@"MEMBRANE", NSMakeRect(20, 12, 200, 24), 18, ink(), NSFontWeightBold, NSTextAlignmentLeft, false, 1.0);
@@ -395,6 +404,9 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     if (card == cActuator) return id != kActDrive && values_[kActDrive] <= 0;
     if (id == kSnareStrands || id == kSnareWidth || id == kSnareTension || id == kSnareDecay || id == kSnarePos || id == kSnareAngle)
         return values_[kSnarePress] <= 0;
+    if (card == cBody || id == kShellMic || id == kPortMic) { // a plate hangs free: no shell, no air
+        if ([self plate]) return true;
+    }
     if (id == kShellMaterial || id == kShellThickness) return values_[kShellMic] <= 0;
     if (id == kBottomTune || id == kBottomDecay || id == kBottomMic) return ![self bottomOn];
     switch (id) {
@@ -415,7 +427,8 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     if (card == cMallet) return ex == 1 ? @"off" : @"strikes on each note";
     if (card == cBow) return ex == 0 ? @"off" : @"while a key is held";
     if (card == cActuator && values_[kActDrive] <= 0) return @"off: raise Drive";
-    if (card == cBody) return [self shellNote];
+    if (card == cBody) return [self plate] ? @"not with a plate: it hangs free" : [self shellNote];
+    if (card == cBottom && [self plate]) return @"not with a plate";
     if (card == cBottom)
         return values_[kBottomHead] <= 0.5 ? @"off" : values_[kShellDepth] <= 0 ? @"needs Shell Depth" : @"joined to the top by the air";
     if (card == cLevel) return havePicture_ && picture_.awake ? @"sounding" : @"asleep: no CPU until the next note";
@@ -430,7 +443,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
         return;
     }
     const bool off = (c == cMallet && [self exciter] == 1) || (c == cBow && [self exciter] == 0) ||
-                     (c == cOnHead && values_[kSnarePress] <= 0 && values_[kMarbleMass] <= 0) || (c == cBottom && ![self bottomOn]);
+                     (c == cOnHead && values_[kSnarePress] <= 0 && values_[kMarbleMass] <= 0) || (c == cBottom && ![self bottomOn]) || (c == cBody && [self plate]);
     text([NSString stringWithUTF8String:kCards[c].title], NSMakeRect(f.origin.x + 16, f.origin.y + 11, 200, 18), 13,
          off ? muted() : ink(), NSFontWeightSemibold);
     text([self cardNoteFor:c], NSMakeRect(f.origin.x + 150, f.origin.y + 13, f.size.width - 166, 16), 11, muted(), NSFontWeightRegular,
@@ -438,6 +451,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     if (c == cPlaying) [self drawPlaying];
     if (c == cOnHead) [self drawOnHead];
     if (c == cBottom) [self drawBottom];
+    if (c == cHead) [self drawChoice:kHeadType in:kHeadTypeRect names:@[ @"Membrane", @"Plate" ] dim:false];
     if (c == cLevel) [self drawLevel];
 }
 
@@ -544,7 +558,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
 - (NSPoint)screenX:(double)x y:(double)y on:(Disc)d { return NSMakePoint(d.centre.x - x * d.r, d.centre.y - y * d.r); }
 
 // Whether there is a bottom head (switched on, with air to join it), and the snares lie on it.
-- (bool)bottomOn { return values_[kBottomHead] > 0.5 && values_[kShellDepth] > 0; }
+- (bool)bottomOn { return values_[kBottomHead] > 0.5 && values_[kShellDepth] > 0 && ![self plate]; }
 - (bool)snaresBelow { return [self bottomOn] && values_[kSnareSide] > 0.5; }
 // The head a marker is drawn on.
 - (Disc)discFor:(HeadMark)m {
@@ -591,8 +605,9 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     NSBezierPath* rim = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(d.centre.x - d.r - 4, d.centre.y - d.r - 4, 2 * d.r + 8, 2 * d.r + 8)];
     [rgb(16, 18, 20) setFill];
     [rim fill];
-    rim.lineWidth = 3;
-    [rgb(74, 80, 88) setStroke];
+    const bool plate = d.r == kHeadR && [self plate]; // a plate's own edge, thin and free, not a hoop
+    rim.lineWidth = plate ? 1 : 3;
+    [(plate ? rgb(150, 140, 110) : rgb(74, 80, 88)) setStroke];
     [rim stroke];
     [self drawPicture:u disc:d scale:loudest];
 }
@@ -685,7 +700,8 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     const double top = havePicture_ && picture_.cells > 0 ? picture_.waveSpeed : values_[kTension];
     const double speed = havePicture_ && picture_.bottomOn ? picture_.bottomWaveSpeed : top * std::pow(2.0, values_[kBottomTune] / 12.0);
     const double hz = 2.404825557695773 * speed / (2.0 * M_PI * radius);
-    NSString* s = values_[kShellDepth] <= 0
+    NSString* s = [self plate] ? @"A plate hangs free on its cords, with no shell or bottom head. Switch Head to Membrane for the drum."
+                  : values_[kShellDepth] <= 0
                       ? @"The bottom head is joined to the top one by the air between them: raise Shell Depth to close the drum."
                       : [NSString stringWithFormat:@"About %.0f Hz on its own. Through the air, the two heads ring together.", hz];
     text(s, NSMakeRect(kBottomCtlX, kBottomY + 172, kBottomCtlW, 60), 11, muted());
@@ -718,12 +734,22 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     CGFloat y = kCards[cMembrane].frame.origin.y + 16;
     // The head now: notes, tracking and bends move it.
     const double radius = havePicture_ && picture_.cells > 0 ? picture_.radius : values_[kSize] * 1e-2;
-    const double speed = havePicture_ && picture_.cells > 0 ? picture_.waveSpeed : values_[kTension];
-    const double hz = 2.404825557695773 * speed / (2.0 * M_PI * radius);
-    text([NSString stringWithFormat:@"%.0f cm across · %.0f m/s", radius * 200.0, speed], NSMakeRect(x, y, w, 16), 12, ink());
-    y += 18;
     NSString* grid = havePicture_ && picture_.cells > 0 ? [NSString stringWithFormat:@" · grid %d across", picture_.cells] : @"";
-    text([NSString stringWithFormat:@"about %.0f Hz%@", hz, grid], NSMakeRect(x, y, w, 16), 12, muted());
+    if (havePicture_ && picture_.cells > 0 && picture_.plate) { // a free plate: its lowest mode, the (2,0) saddle
+        static NSString* const metals[4] = {@"bronze", @"brass", @"steel", @"aluminium"};
+        const int metal = std::clamp(int(std::lround(values_[kPlateMaterial])), 0, 3);
+        const double hz = 5.262 * picture_.stiffness / (2.0 * M_PI * radius * radius);
+        text([NSString stringWithFormat:@"%.0f cm across · %.1f mm %@", radius * 200.0, values_[kPlateThickness], metals[metal]], NSMakeRect(x, y, w, 16),
+             12, ink());
+        y += 18;
+        text([NSString stringWithFormat:@"lowest about %.0f Hz%@", hz, grid], NSMakeRect(x, y, w, 16), 12, muted());
+    } else {
+        const double speed = havePicture_ && picture_.cells > 0 ? picture_.waveSpeed : values_[kTension];
+        const double hz = 2.404825557695773 * speed / (2.0 * M_PI * radius);
+        text([NSString stringWithFormat:@"%.0f cm across · %.0f m/s", radius * 200.0, speed], NSMakeRect(x, y, w, 16), 12, ink());
+        y += 18;
+        text([NSString stringWithFormat:@"about %.0f Hz%@", hz, grid], NSMakeRect(x, y, w, 16), 12, muted());
+    }
     y += 28;
     [line() setFill];
     NSRectFill(NSMakeRect(x, y, w, 1));
@@ -835,6 +861,7 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
 - (int)knobAt:(NSPoint)p {
     for (std::size_t i = 0; i < knobs_.size(); ++i) {
         const Knob& k = knobs_[i];
+        if (![self shown:k]) continue;
         const NSRect hit = NSMakeRect(k.slot.origin.x, k.slot.origin.y, k.slot.size.width, k.big ? 120 : 76);
         if (NSPointInRect(p, hit)) return int(i);
     }
@@ -914,6 +941,10 @@ const uint32_t kGridBudgetChoices[] = {5, 10, 20, 30, 40, 60};
     }
     if (NSPointInRect(p, kSnareSideRect)) {
         [self setOnce:kSnareSide to:p.x < NSMidX(kSnareSideRect) ? 0 : 1];
+        return;
+    }
+    if (NSPointInRect(p, kHeadTypeRect)) {
+        [self setOnce:kHeadType to:p.x < NSMidX(kHeadTypeRect) ? 0 : 1];
         return;
     }
     if (NSPointInRect(p, kExciterRect)) {

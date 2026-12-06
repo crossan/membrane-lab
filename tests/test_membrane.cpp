@@ -808,6 +808,160 @@ void twoHeadFloatStaysStable() {
     check(finite && peak < 20.0f && rig.drum.snaresOnBottom(), "two heads float hard hits stay bounded (peak m/s)", peak);
 }
 
+// A free plate (a gong): no tension, bending only, a free edge.
+membrane::MembraneParams freePlate() {
+    membrane::MembraneParams p;
+    p.radius = 0.1;
+    p.waveSpeed = 0.0;
+    p.freeEdge = true;
+    p.bendingStiffness = 1.0;
+    p.poisson = 0.33;
+    p.density = 15.7; // 2 mm of bronze, kg/m^2
+    p.t60 = 0.0;
+    p.sampleRate = 192000.0;
+    return p;
+}
+
+// The strongest frequency within +-band of `around` (Goertzel scan).
+double peakWithin(const std::vector<double>& y, double around, double band, double rate) {
+    double bestF = 0.0, bestP = -1.0;
+    for (double f = (1.0 - band) * around; f <= (1.0 + band) * around; f += 0.0005 * around) {
+        const double coeff = 2.0 * std::cos(2.0 * 3.141592653589793 * f / rate);
+        double s1 = 0.0, s2 = 0.0;
+        for (double x : y) { const double v = x + coeff * s1 - s2; s2 = s1; s1 = v; }
+        const double power = s1 * s1 + s2 * s2 - coeff * s1 * s2;
+        if (power > bestP) { bestP = power; bestF = f; }
+    }
+    return bestF;
+}
+
+// The free plate's lowest modes against Kirchhoff theory: lambda^2 for nu =
+// 0.33 from the frequency equation (Leissa, Vibration of Plates, eq. 2.17),
+// solved numerically: (2,0) 5.2620, (0,1) 9.0689, (3,0) 12.2439, (1,1) 20.5131;
+// f = lambda^2 kappa / (2 pi a^2). A clamped edge would put (0,1) at 10.2158
+// and have no (2,0) below it: the order alone shows the edge is free.
+void plateModesMatchTheory() {
+    auto p = freePlate();
+    membrane::CircularMembrane<double> plate(p);
+    plate.setPickup(0.55, 0.3);
+    plate.strike(0.45, -0.25, 0.02);
+    std::vector<double> y(static_cast<std::size_t>(0.4 * p.sampleRate));
+    for (double& v : y) v = plate.step();
+    const double unit = p.bendingStiffness / (2.0 * 3.141592653589793 * p.radius * p.radius);
+    const double lambda2[4] = {5.2620, 9.0689, 12.2439, 20.5131};
+    const char* name[4] = {"(2,0)", "(0,1)", "(3,0)", "(1,1)"};
+    double worst = 0.0;
+    std::printf("      plate on %d cells:", plate.cells());
+    for (int m = 0; m < 4; ++m) {
+        const double theory = lambda2[m] * unit, measured = peakWithin(y, theory, 0.04, p.sampleRate);
+        std::printf(" %s %.1f/%.1f Hz", name[m], measured, theory);
+        worst = std::max(worst, std::fabs(measured / theory - 1.0));
+    }
+    std::printf("\n");
+    check(worst < 0.03, "free plate: the four lowest modes within 3% of theory (worst)", worst);
+}
+
+// Lossless plate, held by springy cords, struck by a mallet, with air under
+// it and snares on it: energy holds.
+void plateEnergyIsConserved() {
+    for (int variant = 0; variant < 2; ++variant) {
+        auto p = freePlate();
+        p.sampleRate = 48000.0;
+        p.radius = 0.2;
+        p.suspension = 3.0;
+        p.suspensionDamping = 0.0;
+        Rig<double> rig(p);
+        if (variant == 1) {
+            membrane::CavityParams c;
+            c.volume = 0.01;
+            c.portQ = 0.0;
+            rig.drum.setCavity(c);
+            membrane::SnareParams sp;
+            sp.t60 = 0.0;
+            sp.hfDamping = 0.0;
+            rig.drum.setSnares(sp);
+        }
+        rig.drum.hitMallet(0.3, 0.1, 5.0);
+        rig.drum.step();
+        const double e0 = rig.drum.totalEnergy();
+        double worst = 0.0;
+        for (int n = 0; n < 20000; ++n) {
+            rig.drum.step();
+            worst = std::max(worst, std::fabs(rig.drum.totalEnergy() - e0) / e0);
+        }
+        check(worst < 1e-9, variant ? "plate lossless drift, with air and snares" : "plate lossless drift, mallet and cords", worst);
+    }
+}
+
+void plateLossyEnergyNeverIncreases() {
+    auto p = freePlate();
+    p.sampleRate = 48000.0;
+    p.radius = 0.2;
+    p.t60 = 3.0;
+    p.hfDamping = 0.002;
+    p.suspension = 3.0;
+    p.suspensionDamping = 0.5;
+    Rig<double> rig(p);
+    rig.drum.hitMallet(-0.2, 0.4, 5.0);
+    rig.drum.step();
+    double prev = rig.drum.totalEnergy(), worstRise = 0.0;
+    const double e0 = prev;
+    for (int n = 0; n < 40000; ++n) {
+        rig.drum.step();
+        const double e = rig.drum.totalEnergy();
+        worstRise = std::max(worstRise, (e - prev) / e0);
+        prev = e;
+    }
+    check(worstRise <= 1e-12, "plate lossy energy never rises (worst rise)", worstRise);
+}
+
+// A hit pushes the plate away as a whole; the cords bring it back: no drift,
+// no lasting offset at the pickup.
+void plateHangsStill() {
+    auto p = freePlate();
+    p.sampleRate = 48000.0;
+    p.radius = 0.2;
+    p.t60 = 20.0;
+    p.suspension = 2.0;
+    p.suspensionDamping = 0.3;
+    Rig<double> rig(p);
+    rig.drum.hitMallet(0.0, 0.0, 5.0);
+    membrane::CircularMembrane<double>::Patch whole;
+    rig.head.makeWholePatch(whole);
+    double early = 0.0, late = 0.0;
+    for (int n = 0; n < 48000 * 3; ++n) {
+        rig.drum.step();
+        const double u = std::fabs(rig.head.average(whole, membrane::CircularMembrane<double>::When::Now)); // the whole plate's rise
+        if (n < 48000 / 2) early = std::max(early, u);
+        if (n > 48000 * 5 / 2) late = std::max(late, u);
+    }
+    std::printf("      the plate's rise: %.3g mm in the first half second, %.3g mm after 2.5 s\n", early * 1e3, late * 1e3);
+    check(late < 0.01 * early, "the cords bring a struck plate back (late / early rise)", late / early);
+}
+
+void plateFloatStaysStable() {
+    auto p = freePlate();
+    p.sampleRate = 48000.0;
+    p.radius = 0.3;
+    p.bendingStiffness = 2.0;
+    p.t60 = 10.0;
+    p.hfDamping = 0.0005;
+    p.suspension = 2.0;
+    Rig<float> rig(p);
+    membrane::MalletParams hard;
+    hard.stiffness = 1e10;
+    hard.mass = 0.2;
+    rig.drum.hitMallet(0.7, 0.0, 10.0, hard);
+    float peak = 0.0f;
+    bool finite = true;
+    for (int n = 0; n < 48000 * 4; ++n) {
+        const float y = rig.drum.step();
+        finite = finite && std::isfinite(y);
+        peak = std::max(peak, std::fabs(y));
+    }
+    check(finite && peak < 20.0f, "plate float hard hits stay bounded (peak m/s)", peak);
+}
+
 // A ported cavity behind a heavy (near rigid) head is a Helmholtz resonator:
 // f = (c / 2 pi) sqrt(S / (V L_eff)), L_eff = L + 1.7 r.
 void portMatchesHelmholtz() {
@@ -1727,6 +1881,11 @@ int main() {
     bottomHeadNeedsTheAir();
     twoHeadLossyEnergyNeverIncreases();
     twoHeadFloatStaysStable();
+    plateModesMatchTheory();
+    plateEnergyIsConserved();
+    plateLossyEnergyNeverIncreases();
+    plateHangsStill();
+    plateFloatStaysStable();
     marbleEnergyIsConserved();
     marbleRollingLossyEnergy();
     marbleRestsOnItsWeight();

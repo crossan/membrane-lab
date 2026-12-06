@@ -1003,6 +1003,51 @@ void bottomHeadInTheDrum() {
           "switched off, it goes and the snares move to the top", 0);
 }
 
+// Head Type: Plate swaps the membrane for a hung metal plate: a free edge,
+// no air or shell, long ringing, notes that move its stiffness.
+void plateInTheDrum() {
+    DrumEngine e;
+    e.activate(48000.0);
+    e.setParam(membrane::kShellDepth, 20.0);
+    e.setParam(membrane::kShellMic, 50.0);
+    e.setParam(membrane::kBottomHead, 1.0);
+    check(e.scene()->bottom() && e.scene()->cavity().on() && e.scene()->shell().on(), "a drum with air, a bottom head and a shell", 0);
+    e.noteOn(0.8);
+    renderSeconds(e, 0.1);
+    e.setParam(membrane::kHeadType, 1.0);
+    renderSeconds(e, 0.05);
+    const auto* head = e.membrane();
+    check(head->params().freeEdge && !e.scene()->bottom() && !e.scene()->cavity().on() && !e.scene()->shell().on(),
+          "Plate: a free plate, no bottom head, air or shell", 0);
+    // It rings for Plate Decay: 12 s by default, so 1 s on it has lost about 5 dB.
+    e.noteOn(1.0);
+    const auto ring = renderSeconds(e, 1.6);
+    const double early = rms(ring, 4800, 9600), late = rms(ring, 72000, 4800);
+    const double fall = 20.0 * std::log10(late / early);
+    std::printf("      plate: %.1f dB from 0.1-0.3 s to 1.5-1.6 s, peak %.2f\n", fall, peakOf(ring));
+    check(fall > -15.0 && fall < 0.0 && peakOf(ring) < 1.0, "a hit plate rings on (dB over 1.3 s), finite", fall);
+    // Notes move its stiffness, as its pitch: 12 st up is twice as stiff.
+    e.setParam(membrane::kKeyTrack, 100.0);
+    e.noteOn(0.8, 60);
+    renderSeconds(e, 0.05);
+    const double low = e.membrane()->params().bendingStiffness;
+    e.noteOn(0.8, 72);
+    renderSeconds(e, 0.05);
+    const double ratio = e.membrane()->params().bendingStiffness / low;
+    check(std::fabs(ratio - 2.0) < 1e-6, "an octave up doubles the stiffness", ratio);
+    // Thicker is stiffer, steel stiffer than bronze.
+    const double before = e.membrane()->params().bendingStiffness;
+    e.setParam(membrane::kPlateThickness, 3.0);
+    e.setParam(membrane::kPlateMaterial, 2.0);
+    renderSeconds(e, 0.6);
+    check(e.membrane()->params().bendingStiffness > 2.0 * before, "thicker steel is stiffer", e.membrane()->params().bendingStiffness / before);
+    // And back: the drum returns, with its air, bottom head and shell.
+    e.setParam(membrane::kHeadType, 0.0);
+    renderSeconds(e, 0.6);
+    check(!e.membrane()->params().freeEdge && e.scene()->bottom() && e.scene()->cavity().on() && e.scene()->shell().on(),
+          "Membrane again: air, bottom head and shell come back", 0);
+}
+
 // The Grid Budget counts everything: both heads, the snares' touch points
 // and the shell.
 void budgetCountsEverything() {
@@ -1071,6 +1116,7 @@ int main() {
     shellInTheDrum();
     bottomHeadInTheDrum();
     budgetCountsEverything();
+    plateInTheDrum();
     std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);
     return failures ? 1 : 0;
 }

@@ -1,0 +1,80 @@
+# Appendix: The plate
+
+## What a plate is
+
+A drum head rings because it is stretched: the tension pulls it back
+flat. A metal plate has no tension. It rings because metal resists
+bending, the way a ruler springs back when you flex it. That changes how it
+sounds:
+
+- **Its rings are not evenly spaced.** A drum's overtones are bunched; a
+  plate's spread further and further apart the higher they go, and there
+  are many of them. That is why gongs, bell plates and thunder sheets
+  sound metallic rather than drum-like.
+- **Its edge is free.** A drum head is held at its rim; a plate hangs on
+  cords and its edge moves most of all. Its lowest ring is a saddle: two
+  opposite edges rise while the other two fall. The next one has the
+  middle and the edge moving against each other.
+- **It rings for a long time.** Metal loses very little energy, so a plate
+  can ring for tens of seconds.
+
+Membrane's plate is a flat disc hung by cords, which let it swing slowly as
+a whole (about twice a second) without holding its edge. The picture of the
+plate leaves that swing out and shows only the ringing.
+
+## Pitch: size, metal and thickness
+
+A plate's pitch depends on its size, its metal and its thickness:
+
+- **Size:** twice the size is two octaves lower. A plate's pitch falls with
+  the square of its size, faster than a drum's.
+- **Thickness:** twice as thick is an octave higher. Thicker metal is
+  stiffer for its weight.
+- **Metal:** steel and aluminium ring about half an octave higher than
+  bronze and brass of the same thickness. Bronze and brass are the
+  traditional gong and cymbal metals.
+
+The window shows about where the lowest ring is for the plate as it is now.
+Notes change the plate's stiffness, so Key Tracking, bends and MPE pitch
+move all its rings together, as they move a drum's.
+
+## How long it rings
+
+**Plate Decay** is how long the plate takes to fall by 60 dB. **HF
+Damping** makes its higher rings die sooner than its low ones. On a plate
+it works more gently than on a membrane, and in the same way on every
+plate, whatever its size or thickness: the loss grows with each ring's
+pitch, so the high shimmer fades first and the low hum lasts.
+
+## No shell, no air
+
+A plate hangs free, so it has no shell, no air underneath and no bottom
+head. With Head set to Plate, those panels are dimmed; their settings are
+kept and come back when you switch to Membrane.
+
+Everything else still plays it. The mallet hits it: a soft, heavy beater
+stays on the metal longer, so it sets off fewer of the high rings. The bow, near the edge,
+makes it sing as long as you hold the note, as players bow a cymbal or a
+gong's rim. The actuator drives it with audio, the marble rattles on it and
+the snares buzz against it.
+
+## The grid and the CPU
+
+The plate is computed on a grid of points like the membrane, but each point
+costs about seven times as much, because bending is more work to compute
+than stretching. A plate needs fewer points, though: the stiffer it is, the
+coarser its grid has to be at a given sample rate. The default plate takes
+about half the CPU of the default drum.
+
+That limit means a small, thick plate gets only a few points across, and
+then it rings a little flat and with fewer overtones: about 4% flat with 25
+points across, 8% with 15, more below that. The window shows the number of
+points across. Big, thin plates get many points and cost the most; Grid
+Budget keeps them within the CPU you set.
+
+## What it doesn't do (yet)
+
+A real tam-tam does more than ring: after a hard hit its sound swells and
+brightens for a second or two, as the energy spreads from the low rings to
+the high ones. That comes from the metal stretching as it bends, which this
+plate leaves out. Its rings stay as they were struck.

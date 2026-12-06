@@ -33,6 +33,8 @@ struct HeadPicture {
     bool bottomOn = false;             // the bottom head, when there is one:
     float bottomU[kSide * kSide] = {}; // its displacement, as u (seen from below, like the top head)
     float bottomWaveSpeed = 0;         // m/s
+    bool plate = false;                // a hung metal plate, not a membrane:
+    float stiffness = 0;               // its bending stiffness, m^2/s (notes move it)
 };
 
 // One writer, one reader, no locks, nothing allocated: the writer fills

@@ -45,6 +45,19 @@
 // while the raised c^2 stays inside the grid's stability limit, so the grid
 // is built for c0^2 (1 + stretchLimit): past it, psi would drain away.
 //
+// A plate (freeEdge): no tension, only bending, and an edge that hangs free,
+// as a gong or a tam-tam. Its bending energy is Kirchhoff's,
+//   V = D/2 integral of u_xx^2 + u_yy^2 + 2 nu u_xx u_yy + 2 (1 - nu) u_xy^2,
+// summed on the grid with each second difference counted only where all its
+// points are on the plate (u_xx where the row's neighbours are, u_xy on each
+// cell whose four corners are). The update is the gradient of that sum, so
+// the edge is free with no boundary condition written down, energy is
+// conserved exactly, and inside the plate it is the same L(L(u)) as above
+// (with the same stability limit: the sum is at most 64 |u|^2, as L(L)'s).
+// A free plate can also move as a whole (rise and tilt) at no cost; soft
+// cords hold it (suspension): a spring and a damper on those three motions
+// only, which the plate's ringing never feels.
+//
 // Other objects (a mallet, and later marbles, bows, actuators, air) couple to
 // the membrane through patches: weights J over a few points, summing to 1. A
 // force F on a patch adds +k^2 J F / rho to the right-hand side above. Each
@@ -74,7 +87,12 @@ struct MembraneParams {
                                  // 0 = linear head. See stretchModulusOf()
     double stretchLimit = 1.0;   // the most stretch can add to c^2, as a fraction of waveSpeed^2 (1 = pitch
                                  // up to sqrt(2) times). The grid is built for that wave speed
+    bool freeEdge = false;       // a plate hanging free: no tension (waveSpeed 0), no stretch, bending only
+    double poisson = 0.3;        // the plate's Poisson's ratio, for its free edge
+    double suspension = 0.0;     // Hz: the cords holding a free plate let it rise and tilt this slowly (0 = no cords)
+    double suspensionDamping = 0.3; // the cords' damping ratio
 };
+
 
 // kappa for a head of uniform material: D = E H^3 / (12 (1 - nu^2)), kappa = sqrt(D / density).
 // E in Pa, thickness H in m, density in kg/m^2. Mylar is about E = 4.5e9, nu = 0.38.
@@ -83,6 +101,11 @@ inline double bendingStiffnessOf(double youngsModulus, double thickness, double 
     return std::sqrt(d / density);
 }
 
+// A plate's bending stiffness kappa = sqrt(D / (rho H)), D = E H^3 / (12 (1 - nu^2)),
+// for a plate of material density rho (kg/m^3) and thickness H (m).
+inline double plateStiffnessOf(double youngsModulus, double thickness, double poissonRatio, double materialDensity) {
+    return bendingStiffnessOf(youngsModulus, thickness, poissonRatio, materialDensity * thickness);
+}
 // stretchModulus for a head of uniform material: E / ((1 - nu) rho_material),
 // E in Pa, rho_material in kg/m^3. Mylar (E = 4.5e9, nu = 0.38, 1390 kg/m^3)
 // gives about 5.2e6.
@@ -131,8 +154,9 @@ public:
     // and step() never allocate, so they are safe on a real-time thread.
     void reserve(std::size_t maxSide) {
         const std::size_t total = maxSide * maxSide;
-        for (auto* g : {&u_, &u1_, &u2_, &lapU_}) g->reserve(total);
+        for (auto* g : {&u_, &u1_, &u2_, &lapU_, &plateA_, &plateB_, &plateC_, &wx_, &wy_, &wc_, &links_}) g->reserve(total);
         for (auto* v : {&rowBegin_, &rowEnd_, &lapBegin_, &lapEnd_}) v->reserve(maxSide);
+        colX_.reserve(maxSide);
     }
 
     // Build the grid for p, at rest: the finest grid the stability limit allows.
@@ -193,6 +217,7 @@ public:
             }
             if (begin < end) { lapBegin_[j] = begin; lapEnd_[j] = end; }
         }
+        buildPlate();
         setPickup(0.3, 0.2);
     }
 
@@ -207,7 +232,7 @@ public:
         validate(p);
         MembraneParams unscaled = p;
         unscaled.gridScale = 1.0;
-        if (p.sampleRate != params_.sampleRate || cells_ > cellsFor(unscaled)) return false;
+        if (p.sampleRate != params_.sampleRate || cells_ > cellsFor(unscaled) || p.freeEdge != params_.freeEdge) return false;
         params_ = p;
         h_ = 2.0 * p.radius / cells_;
         setCoefficients();
@@ -647,6 +672,16 @@ public:
     // First half of a step: u[n+1] without external forces, into the next
     // buffer. Forces go in with push() before endStep().
     void beginStep() {
+        if (free_) {
+            const bool damped = s1_ != T(0), cords = params_.suspension > 0;
+            if (cords) {
+                if (damped) plateUpdate<true, true>(); else plateUpdate<false, true>();
+                holdByCords();
+            } else {
+                if (damped) plateUpdate<true, false>(); else plateUpdate<false, false>();
+            }
+            return;
+        }
         // Without high-frequency damping the L(u[n-1]) term is multiplied by
         // zero, so a loop that skips it gives the same samples with about 40%
         // fewer instructions.
@@ -699,7 +734,9 @@ public:
         // Bending: kappa^2 / 2 times <L(u[n+1]), L(u[n])> / h^4, over every point
         // where L can be non-zero (inside the drum and the ring just outside).
         double bending = 0.0;
-        if (params_.bendingStiffness > 0) {
+        if (free_) {
+            bending = plateBending(u_, u1_);
+        } else if (params_.bendingStiffness > 0) {
             auto lap = [&](const std::vector<T>& g, std::size_t c) {
                 return static_cast<double>(g[c - 1]) + static_cast<double>(g[c + 1]) +
                        static_cast<double>(g[c - n]) + static_cast<double>(g[c + n]) -
@@ -710,7 +747,14 @@ public:
         }
         const double kappa2 = params_.bendingStiffness * params_.bendingStiffness;
         const double area = h_ * h_;
-        return area * (0.5 * kinetic + 0.5 * c2 * potential / (h_ * h_) + 0.5 * kappa2 * bending / (h_ * h_ * h_ * h_)) +
+        double cords = 0.0; // the cords' springs: w^2 / 2 <q[n], q[n-1]> for each whole-plate motion
+        if (free_ && params_.suspension > 0) {
+            double a[3], b[3];
+            rigidParts(u_, a);
+            rigidParts(u1_, b);
+            cords = 0.5 * cordSpring_ / (k_ * k_) * (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]);
+        }
+        return area * (0.5 * kinetic + 0.5 * c2 * potential / (h_ * h_) + 0.5 * kappa2 * bending / (h_ * h_ * h_ * h_) + cords) +
                0.5 * psi_ * psi_; // stretch: psi^2 / 2 = V(S)
     }
 
@@ -739,10 +783,47 @@ public:
 
 private:
     static void validate(const MembraneParams& p) {
-        if (!(p.radius > 0) || !(p.waveSpeed > 0) || !(p.sampleRate > 0) || !(p.gridScale >= 1.0) ||
+        if (!(p.radius > 0) || !(p.waveSpeed >= 0) || !(p.sampleRate > 0) || !(p.gridScale >= 1.0) ||
             !(p.hfDamping >= 0) || !(p.density > 0) || !(p.bendingStiffness >= 0) || !(p.stretchModulus >= 0) ||
             !(p.stretchLimit > 0))
             throw std::invalid_argument("invalid membrane parameters");
+        if (p.freeEdge ? !(p.waveSpeed == 0 && p.stretchModulus == 0 && p.bendingStiffness > 0 && p.poisson >= 0 &&
+                           p.poisson < 0.5 && p.suspension >= 0 && p.suspensionDamping >= 0)
+                       : !(p.waveSpeed > 0))
+            throw std::invalid_argument("invalid membrane parameters");
+    }
+
+    // A plate's masks: which second differences count (wx_, wy_ at points,
+    // wc_ at cells by their lower-left corner), and each point's neighbours
+    // on the plate (for its high-frequency damping, which must not reach
+    // past the free edge). Its whole-plate motions for the cords.
+    void buildPlate() {
+        const std::size_t n = n_, total = n * n;
+        if (!params_.freeEdge) {
+            for (auto* g : {&plateA_, &plateB_, &plateC_, &wx_, &wy_, &wc_, &links_}) g->clear();
+            colX_.clear();
+            return;
+        }
+        for (auto* g : {&plateA_, &plateB_, &plateC_, &wx_, &wy_, &wc_, &links_}) g->assign(total, T(0));
+        colX_.resize(n);
+        for (std::size_t i = 0; i < n; ++i) colX_[i] = static_cast<T>(static_cast<double>(i) - 0.5 * static_cast<double>(n - 1));
+        auto on = [&](std::size_t i, std::size_t j) { return i >= rowBegin_[j] && i < rowEnd_[j]; };
+        const double centre = 0.5 * static_cast<double>(n - 1);
+        double xx = 0.0;
+        for (std::size_t j = 1; j + 1 < n; ++j)
+            for (std::size_t i = rowBegin_[j]; i < rowEnd_[j]; ++i) {
+                const std::size_t c = i + n * j;
+                wx_[c] = on(i - 1, j) && on(i + 1, j) ? T(1) : T(0);
+                wy_[c] = on(i, j - 1) && on(i, j + 1) ? T(1) : T(0);
+                wc_[c] = on(i + 1, j) && on(i, j + 1) && on(i + 1, j + 1) ? T(1) : T(0);
+                links_[c] = static_cast<T>(on(i - 1, j) + on(i + 1, j) + on(i, j - 1) + on(i, j + 1));
+                const double x = static_cast<double>(i) - centre;
+                xx += x * x;
+            }
+        // Unit vectors of the whole-plate motions (in grid units, symmetric:
+        // the three are orthogonal). sum y^2 = sum x^2.
+        rigidScale_[0] = interior_ > 0 ? 1.0 / std::sqrt(static_cast<double>(interior_)) : 0.0;
+        rigidScale_[1] = xx > 0 ? 1.0 / std::sqrt(xx) : 0.0;
     }
 
     // Every coefficient that depends on h, c, sigma0, sigma1 and kappa.
@@ -758,6 +839,11 @@ private:
         limit_ = params_.stretchLimit * params_.waveSpeed * params_.waveSpeed;
         gamma_ = -std::sqrt(2.0 * beta_) / (h_ * h_); // g = gamma L(u), at rest; prepareStretch() updates it
         stretchOn_ = beta_ > 0.0;
+        free_ = params_.freeEdge;
+        nu_ = static_cast<T>(params_.poisson);
+        const double w = 2.0 * pi * params_.suspension;
+        cordSpring_ = w * w * k_ * k_;
+        cordDamp_ = 2.0 * params_.suspensionDamping * w * k_ / 2.0; // sigma k, sigma = zeta w
     }
 
     // Sum of a grid over the points inside: each row in T, in any order (so it
@@ -891,6 +977,173 @@ private:
         psi_ += 0.5 * (sav_.gNext - sav_.gu1);
     }
 
+    // The plate's bending sum for two grids (Kirchhoff's, see the top), as
+    // the energy needs it: sum of a a' + b b' + nu (a b' + a' b) + 2 (1 - nu) c c'.
+    double plateBending(const std::vector<T>& g, const std::vector<T>& g1) const {
+        const std::size_t n = n_;
+        const double nu = params_.poisson;
+        double sum = 0.0;
+        auto d = [&](const std::vector<T>& v, std::size_t c, std::size_t step) {
+            return static_cast<double>(v[c - step]) - 2.0 * static_cast<double>(v[c]) + static_cast<double>(v[c + step]);
+        };
+        auto twist = [&](const std::vector<T>& v, std::size_t c) {
+            return static_cast<double>(v[c + n + 1]) - static_cast<double>(v[c + 1]) - static_cast<double>(v[c + n]) +
+                   static_cast<double>(v[c]);
+        };
+        for (std::size_t j = 1; j + 1 < n; ++j)
+            for (std::size_t i = rowBegin_[j]; i < rowEnd_[j]; ++i) {
+                const std::size_t c = i + n * j;
+                const double a = wx_[c] ? d(g, c, 1) : 0.0, a1 = wx_[c] ? d(g1, c, 1) : 0.0;
+                const double b = wy_[c] ? d(g, c, n) : 0.0, b1 = wy_[c] ? d(g1, c, n) : 0.0;
+                sum += a * a1 + b * b1 + nu * (a * b1 + a1 * b);
+                if (wc_[c]) sum += 2.0 * (1.0 - nu) * twist(g, c) * twist(g1, c);
+            }
+        return sum;
+    }
+
+    // One step of the plate, writing u[n+1] into u2_: the gradient of its
+    // bending sum, in two passes (the masked differences, then their
+    // transposes), loss as for the head (high-frequency damping only between
+    // points on the plate).
+    // Rigid: also the whole-plate parts of u[n], u[n-1] and the new u[n+1]
+    // (rigid_[time][motion]), for the cords. The volume sum comes for free.
+    template <bool HfDamping, bool Rigid>
+    void plateUpdate() {
+        const std::size_t n = n_;
+        const T nu = nu_, twist = T(2) - T(2) * nu_;
+        const T* __restrict u = u_.data();
+        const T* __restrict u1 = u1_.data();
+        const T* __restrict wx = wx_.data();
+        const T* __restrict wy = wy_.data();
+        const T* __restrict wc = wc_.data();
+        const T* __restrict colX = colX_.data();
+        T* __restrict A = plateA_.data();
+        T* __restrict B = plateB_.data();
+        T* __restrict C = plateC_.data();
+        double sums[3][3] = {}; // [u[n], u[n-1], u[n+1]][1, x, y]
+        for (std::size_t j = 1; j + 1 < n; ++j) {
+            const std::size_t row = j * n;
+            T r0 = 0, rx0 = 0, r1 = 0, rx1 = 0;
+            {
+#if defined(__clang__)
+#pragma clang fp reassociate(on)
+#endif
+                for (std::size_t i = rowBegin_[j], end = rowEnd_[j]; i < end; ++i) {
+                    const std::size_t c = row + i;
+                    const T a = wx[c] * (u[c - 1] - T(2) * u[c] + u[c + 1]);
+                    const T b = wy[c] * (u[c - n] - T(2) * u[c] + u[c + n]);
+                    A[c] = a + nu * wx[c] * b;
+                    B[c] = b + nu * wy[c] * a;
+                    C[c] = wc[c] * (u[c + n + 1] - u[c + 1] - u[c + n] + u[c]);
+                    if constexpr (Rigid) {
+                        r0 += u[c];
+                        rx0 += colX[i] * u[c];
+                        r1 += u1[c];
+                        rx1 += colX[i] * u1[c];
+                    }
+                }
+            }
+            if constexpr (Rigid) {
+                const double y = static_cast<double>(colX_[j]);
+                sums[0][0] += r0;
+                sums[0][1] += rx0;
+                sums[0][2] += y * r0;
+                sums[1][0] += r1;
+                sums[1][1] += rx1;
+                sums[1][2] += y * r1;
+            }
+        }
+        const T pc = prevCoeff_, inv = invDenom_, mu2 = mu2_, s1 = s1_;
+        const T* __restrict links = links_.data();
+        T* __restrict out = u2_.data();
+        for (std::size_t j = 1; j + 1 < n; ++j) {
+            const std::size_t row = j * n;
+            T rowSum = 0, rowX = 0;
+            {
+#if defined(__clang__)
+#pragma clang fp reassociate(on)
+#endif
+                for (std::size_t i = rowBegin_[j], end = rowEnd_[j]; i < end; ++i) {
+                    const std::size_t c = row + i;
+                    const T g = A[c - 1] - T(2) * A[c] + A[c + 1] + B[c - n] - T(2) * B[c] + B[c + n] +
+                                twist * (C[c] - C[c - 1] - C[c - n] + C[c - n - 1]);
+                    T next = T(2) * u[c] - pc * u1[c] - mu2 * g;
+                    if constexpr (HfDamping) {
+                        const T lap = u[c - 1] + u[c + 1] + u[c - n] + u[c + n] - links[c] * u[c];
+                        const T lap1 = u1[c - 1] + u1[c + 1] + u1[c - n] + u1[c + n] - links[c] * u1[c];
+                        next += s1 * (lap - lap1);
+                    }
+                    next *= inv;
+                    out[c] = next;
+                    rowSum += next;
+                    if constexpr (Rigid) rowX += colX[i] * next;
+                }
+            }
+            sums[2][0] += rowSum;
+            if constexpr (Rigid) {
+                sums[2][1] += rowX;
+                sums[2][2] += static_cast<double>(colX_[j]) * rowSum;
+            }
+        }
+        nextSum_ = sums[2][0];
+        if constexpr (Rigid)
+            for (int t = 0; t < 3; ++t) {
+                rigid_[t][0] = sums[t][0] * rigidScale_[0];
+                rigid_[t][1] = sums[t][1] * rigidScale_[1];
+                rigid_[t][2] = sums[t][2] * rigidScale_[1];
+            }
+    }
+
+    // A grid's whole-plate motions: its parts along the unit vectors of
+    // rising (1), tilting about y (x) and about x (y).
+    void rigidParts(const std::vector<T>& g, double* q) const {
+        const std::size_t n = n_;
+        const double centre = 0.5 * static_cast<double>(n - 1);
+        double s = 0.0, sx = 0.0, sy = 0.0;
+        for (std::size_t j = 1; j + 1 < n; ++j) {
+            const double y = static_cast<double>(j) - centre;
+            double row = 0.0, rowX = 0.0;
+            for (std::size_t i = rowBegin_[j]; i < rowEnd_[j]; ++i) {
+                const double v = static_cast<double>(g[i + n * j]);
+                row += v;
+                rowX += (static_cast<double>(i) - centre) * v;
+            }
+            s += row;
+            sx += rowX;
+            sy += y * row;
+        }
+        q[0] = s * rigidScale_[0];
+        q[1] = sx * rigidScale_[1];
+        q[2] = sy * rigidScale_[1];
+    }
+
+    // The cords: on each whole-plate motion q, a spring and a damper,
+    //   q[n+1] = free - c (w^2 k^2 q[n] + sigma k (q[n+1] - q[n-1])),
+    // c = 1 / (1 + sigma0 k) as for every force; solved for q[n+1] and
+    // added along that motion. The plate's ringing has no part in these.
+    void holdByCords() {
+        const double* now = rigid_[0];
+        const double* before = rigid_[1];
+        const double* next = rigid_[2];
+        const double c = static_cast<double>(invDenom_), s = cordDamp_;
+        double shift[3];
+        for (int r = 0; r < 3; ++r) {
+            const double solved = (next[r] - c * cordSpring_ * now[r] + c * s * before[r]) / (1.0 + c * s);
+            shift[r] = solved - next[r];
+        }
+        const std::size_t n = n_;
+        const T s0 = static_cast<T>(shift[0] * rigidScale_[0]), sx = static_cast<T>(shift[1] * rigidScale_[1]),
+                sy = static_cast<T>(shift[2] * rigidScale_[1]);
+        const T* __restrict colX = colX_.data();
+        T* __restrict out = u2_.data();
+        for (std::size_t j = 1; j + 1 < n; ++j) {
+            const T row = s0 + sy * colX[j];
+            T* __restrict r = out + j * n;
+            for (std::size_t i = rowBegin_[j], end = rowEnd_[j]; i < end; ++i) r[i] += row + sx * colX[i];
+        }
+        nextSum_ += shift[0] * rigidScale_[0] * static_cast<double>(interior_); // tilts sum to nothing
+    }
+
     // One time step over every point inside the drum, writing u[n+1] into u2_.
     // L(u[n]) into lapU_, wherever it can be non-zero. For the stiffness term.
     void computeLaplacian() {
@@ -978,6 +1231,15 @@ private:
     // and the scalars of the step in progress.
     double beta_ = 0, limit_ = 1, gamma_ = 0, psi_ = 0;
     bool stretchOn_ = false;
+    // A free plate: Poisson's ratio, its masks and scratch (see buildPlate()),
+    // and the cords on its whole-plate motions.
+    bool free_ = false;
+    T nu_{};
+    std::vector<T> plateA_, plateB_, plateC_, wx_, wy_, wc_, links_;
+    std::vector<T> colX_; // each column's (and row's) offset from the centre, in grid steps
+    double rigidScale_[2] = {0, 0};
+    double rigid_[3][3] = {}; // this step's whole-plate parts of u[n], u[n-1], u[n+1]
+    double cordSpring_ = 0, cordDamp_ = 0;
     // Volume tracking: sum of u[n+1] inside, kept through pushes; sum of L(u[n]).
     bool trackVolume_ = false;
     double nextSum_ = 0, lapSum_ = 0;

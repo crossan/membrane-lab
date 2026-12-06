@@ -8,7 +8,8 @@ Membrane is a drum that is simulated rather than sampled. It works out,
 thousands of times a second, how a stretched circular head moves when
 something hits it, and you hear that motion. Nothing is recorded: change the
 size, the tension or where it is hit, and the sound follows as a real drum's
-would, including while it is still ringing.
+would, including while it is still ringing. The head can also be a round
+metal plate hung on cords, like a gong.
 
 Membrane is an instrument for Apple Silicon Macs, as an Audio Unit (for
 Logic) and as a CLAP plugin (for Bitwig and other CLAP hosts). The two are
@@ -33,7 +34,7 @@ The window is laid out the way sound moves through the drum:
   shows its own motion: light where it bulges up, dark where it dips. A
   marble on a tilted drum shows where it has rolled. Beside it are the head's
   size, tension and pitch now, which notes and tracking change. Below it
-  are the Head controls, then the bottom head: its own picture, switched
+  are the Head controls, with the **Membrane / Plate** switch, then the bottom head: its own picture, switched
   on or off, and the snares' handles when the wires lie on it.
 - **Right, what the head touches and what listens to it:** On the head
   (the snares, then the marble), Body and shell (the air, the port and the
@@ -74,7 +75,8 @@ To play it melodically, turn **Key Tracking** up to 100%.
 ## How the sound is made
 
 - **The head** is the vibrating membrane. Size, Tension, Decay, HF Damping,
-  Stiffness and Stretch describe it.
+  Stiffness and Stretch describe it. Or it is a metal plate, described by
+  Size, its metal and thickness, Plate Decay and HF Damping.
 - **The mallet** hits it. Its hardness, mass and speed shape the attack.
 - **Or a bow** rubs it, for as long as you hold the key, like a friction
   drum. Exciter chooses the mallet, the bow, or both.
@@ -99,6 +101,33 @@ ringing drum alone. All others apply at once, even to a ringing drum.
 | HF Damping | 0–10 | 1 | How much faster high overtones die than low ones. Higher sounds duller and softer. |
 | Stiffness | 0–2 m²/s | 0 | Bending stiffness. Higher stretches the overtones apart: more metallic and bell-like. |
 | Stretch | 0–100% | 0% | Hard hits raise the tension, so they start sharp and glide down. About 22% is a real Mylar head; 100% is exaggerated. See the Stretch appendix. |
+| Head Type | Membrane, Plate | Membrane | A stretched drum head, or a round metal plate hung free (see Plate, below). Switch it with Membrane / Plate in the Head panel. |
+
+### Plate
+
+With **Head Type** set to Plate, the head is a round metal plate hung on
+cords, like a gong or a bell plate. Nothing stretches it: the metal's own
+stiffness makes it ring, and its edge is free. The Head panel shows the
+plate's controls in place of Tension, Decay, Stiffness and Stretch:
+
+| Parameter | Range | Default | What it does |
+| --- | --- | --- | --- |
+| Size | 5–30 cm (radius) | 15 cm | Bigger is lower, by the square: twice the size is two octaves down. |
+| Plate Material | Bronze, Brass, Steel, Aluminium | Bronze | The metal. Steel and aluminium ring higher than bronze and brass of the same thickness. |
+| Plate Thickness | 0.5–6 mm | 1.5 mm | Thicker is higher in pitch: twice as thick, an octave up. |
+| Plate Decay | 0.5–60 s | 12 s | How long it rings: the time to fall by 60 dB. |
+| HF Damping | 0–10 | 1 | How much faster high overtones die than low ones. On a plate it is gentler than on a membrane, and the same for every plate: at 1 it takes a few seconds off the brightest ringing. |
+
+The plate's pitch is not one note but many, unevenly spaced: the lowest is
+a saddle shape, two opposite edges rising while the other two fall. Beside
+the picture, the window shows the plate's size, metal and thickness and
+about where its lowest ring is. Notes move the plate's pitch as they move a
+membrane's (Key Tracking, bends, MPE), by making it stiffer or softer.
+
+A plate hangs free, so it has no air under it, no shell and no bottom
+head: those panels are dimmed, and their settings are kept for when you
+switch back. The mallet, bow, actuator, marble and snares all work on a
+plate. See the Plate appendix.
 
 ### Mallet
 
@@ -277,6 +306,9 @@ use too:
   budget takes that into account and uses fewer points.
 - A bottom head doubles the points, so with it each head gets about half
   as many.
+- A plate costs about seven times as much per point, but needs far fewer
+  points: the default plate takes about half the CPU of the default drum.
+  Big, thin plates are the costliest, and the budget makes them coarser.
 - Everything else counts too. Snares cost about as much as 24 points for
   each place a wire touches the head: 8 strands are about 5,000 points'
   worth, 24 strands about 15,000. The shell is about 1,000. The budget pays
@@ -308,6 +340,10 @@ second, so idle instances cost almost nothing.
   held before it.
 - **Pitches are a fraction of a percent off equal temperament**, because the
   round head has to be drawn on a square grid.
+- **Small, thick plates ring a little flat.** A plate's grid can be only so
+  fine at a given sample rate, and a small, thick plate gets few points:
+  about 4% flat at 25 points across, 8% at 15, more below that. The window
+  shows how many points across the plate has.
 
 ## Things to try
 
@@ -356,6 +392,21 @@ second, so idle instances cost almost nothing.
   Brass, Shell Thickness 1.5 mm: a metallic ring under the buzz.
 - **Bell drum:** Shell Mic 100%, Shell Material Steel, Shell Thickness 3 mm,
   Shell Depth 30 cm, Decay 0.3 s: the head is short, the shell rings on.
+- **Hung plate:** Head Plate, then play. The default is a 30 cm bronze plate,
+  1.5 mm thick, ringing for 12 s.
+- **Gong-like plate:** Head Plate, Size 25 cm, Plate Decay 20 s, Strike
+  Position 0%, Mallet Mass 40 g, Hardness 1e+06: a soft, heavy beater in
+  the middle of a big plate. Its lowest ring is about 21 Hz.
+- **Thunder sheet:** Head Plate, Size 30 cm, Plate Material Steel, Plate
+  Thickness 0.5 mm, Plate Decay 10 s, Strike Position 80%.
+- **Bell plate:** Head Plate, Size 10 cm, Plate Material Steel, Plate
+  Thickness 3 mm, Plate Decay 8 s, Strike Position 50%.
+- **Bowed plate:** Head Plate, Exciter Bow, Size 20 cm, Plate Material
+  Steel, Plate Thickness 1 mm, Bow Position 90%: bowed near the edge, as
+  players bow a cymbal. Hold the note.
+- **Rattling plate:** Head Plate, Marble Mass 5 g, then hit it.
+- **Tuned plates:** Head Plate, Key Tracking 100%: each key makes the plate
+  stiffer or softer.
 
 ## Appendices
 
@@ -370,3 +421,4 @@ These explain the more unusual parts in more depth:
 - [The snares](appendix-snares.md)
 - [The shell](appendix-shell.md)
 - [The bottom head](appendix-bottom-head.md)
+- [The plate](appendix-plate.md)

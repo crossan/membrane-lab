@@ -106,6 +106,8 @@ const char* unitOf(uint32_t id) {
     case kBottomTune: return "st";
     case kBottomDecay: return "s";
     case kBottomMic: return "%";
+    case kPlateThickness: return "mm";
+    case kPlateDecay: return "s";
     case kGlide: return "ms";
     case kBendRange: return "st";
     default: return "";
@@ -116,6 +118,8 @@ const char* const kExciterNames[3] = {"Mallet", "Bow", "Mallet + Bow"};
 const char* const kMaterialNames[5] = {"Maple", "Birch", "Acrylic", "Brass", "Steel"};
 const char* const kOffOn[2] = {"Off", "On"};
 const char* const kSides[2] = {"Top", "Bottom"};
+const char* const kHeadTypes[2] = {"Membrane", "Plate"};
+const char* const kPlateMetalNames[4] = {"Bronze", "Brass", "Steel", "Aluminium"};
 
 // A choice's names, and how many.
 const char* const* choiceNames(uint32_t id, int& count) {
@@ -124,6 +128,8 @@ const char* const* choiceNames(uint32_t id, int& count) {
     case kShellMaterial: count = 5; return kMaterialNames;
     case kBottomHead: count = 2; return kOffOn;
     case kSnareSide: count = 2; return kSides;
+    case kHeadType: count = 2; return kHeadTypes;
+    case kPlateMaterial: count = 4; return kPlateMetalNames;
     default: count = 0; return nullptr;
     }
 }
@@ -361,7 +367,9 @@ bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, 
     case kExciter:
     case kShellMaterial:
     case kBottomHead:
-    case kSnareSide: {
+    case kSnareSide:
+    case kHeadType:
+    case kPlateMaterial: {
         int count = 0;
         const char* const* names = choiceNames(id, count);
         std::snprintf(display, size, "%s", names[std::clamp(static_cast<int>(std::lround(value)), 0, count - 1)]);
@@ -371,6 +379,7 @@ bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, 
         std::snprintf(display, size, "%+.1f st", value);
         break;
     case kBottomDecay:
+    case kPlateDecay:
         std::snprintf(display, size, "%.3g s", value);
         break;
     case kBottomMic:
@@ -381,6 +390,7 @@ bool MembranePlugin::paramsValueToText(clap_id id, double value, char* display, 
         else std::snprintf(display, size, "%.0f%%", value);
         break;
     case kShellThickness:
+    case kPlateThickness:
         std::snprintf(display, size, "%.3g mm", value);
         break;
     case kBowRod:
